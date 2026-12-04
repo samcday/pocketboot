@@ -1,0 +1,85 @@
+name = "Samsung Galaxy S4 GT-I9505"
+
+[kernel]
+dtb_stem = "qcom-apq8064-samsung-jflte"
+
+[cpio]
+target = "armv7-unknown-linux-musleabihf"
+slint_scale_factor = 2.0
+
+[kconfig]
+# RAM starts at 0x80200000 (SMEM sits below it). Stock aboot's ATAGS +
+# appended-DTB path makes AUTO_ZRELADDR pick 0x80008000, so use the known
+# base, as on msm8930-samsung-expressltexx.
+ARCH_MULTIPLATFORM = false
+AUTO_ZRELADDR = false
+PHYS_OFFSET = { hex = 0x80200000 }
+
+# BOOT and RECOVERY are 10 MiB. Let XZ compress the kernel and the built-in
+# initramfs together instead of compressing the initramfs twice.
+KERNEL_XZ = true
+INITRAMFS_COMPRESSION_NONE = true
+
+# Keep the last console in ramoops@88d00000 after a failed handoff.
+PSTORE_CONSOLE = true
+
+# Board rails: GPIO-switched fixed regulators and PM8917-style L33-L35.
+REGULATOR_FIXED_VOLTAGE = true
+REGULATOR_QCOM_PM8917 = true
+
+# Bitbanged I2C buses for the MAX77693 MUIC/charger and the fuel gauge
+I2C_GPIO = true
+
+# USB cable detection: MAX77693 MUIC and the PM8921 USB ID line
+EXTCON = true
+EXTCON_MAX77693 = true
+EXTCON_QCOM_SPMI_MISC = true
+
+# MAX77693 charger, SAFEOUT rails, and MAX17048 fuel gauge
+MFD_MAX77693 = true
+REGULATOR_MAX77693 = true
+POWER_SUPPLY = true
+CHARGER_MAX77693 = true
+# The MAX17040 driver depends on IIO.
+IIO = true
+BATTERY_MAX17040 = true
+
+# Synaptics RMI4 touchscreen
+RMI4_CORE = true
+RMI4_I2C = true
+RMI4_F11 = true
+RMI4_F12 = true
+
+# Native MDP4/DSI display with the Magna OCTA panel, instead of the splash.
+DRM_SIMPLEDRM = false
+IOMMU_SUPPORT = true
+MSM_IOMMU = true
+# The GPU and its IOMMUs sit in gfx3d_pd. MDP4 waits for the GPU component,
+# so without this power domain the display never binds.
+QCOM_APQ8064_GFX3D_PD = true
+PM_DEVFREQ = true
+DRM_MSM = true
+DRM_MSM_MDP4 = true
+DRM_MSM_DSI = true
+DRM_MSM_DSI_28NM_8960_PHY = true
+BACKLIGHT_CLASS_DEVICE = true
+DRM_PANEL_SAMSUNG_MAGNA_OCTA = true
+
+[bootimg]
+header_version = 0
+page_size = 2048
+kernel_image = "zImage"
+base = 0x80200000
+kernel_offset = 0x00008000
+ramdisk_offset = 0x03200000
+second_offset = 0x00f00000
+tags_offset = 0x02e00000
+dtb_offset = 0x0
+# Some aboots refuse an empty ramdisk; the real initramfs is built in.
+ramdisk_size = 1
+append_dtb = true
+# BOOT (mmcblk0p20) is 10 MiB; heimdall must not get a larger image.
+max_size = 0xa00000
+# Flashed to BOOT in place of lk2nd and booted by stock aboot. Keep the
+# header nonempty: an empty one makes aboot inject "mem=100M console=null".
+cmdline = "console=ttyMSM0,115200n8 earlycon"
