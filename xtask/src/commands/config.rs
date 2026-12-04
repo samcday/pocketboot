@@ -110,6 +110,9 @@ pub(super) struct BootImgConfig {
     pub(super) append_seandroid_enforce: bool,
     #[serde(default)]
     pub(super) append_dtb: bool,
+    /// Size of the target partition; larger images are rejected.
+    #[serde(default)]
+    pub(super) max_size: Option<u64>,
     pub(super) preboot: Option<PrebootConfig>,
     pub(super) qcdt: Option<QcdtConfig>,
     pub(super) dtbh: Option<DtbhConfig>,
@@ -132,6 +135,7 @@ impl Default for BootImgConfig {
             ramdisk_size: 0,
             append_seandroid_enforce: false,
             append_dtb: false,
+            max_size: None,
             preboot: None,
             qcdt: None,
             dtbh: None,
