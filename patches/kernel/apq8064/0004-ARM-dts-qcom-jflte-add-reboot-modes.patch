@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sat, 5 Dec 2026 14:36:49 +0100
+Subject: [PATCH] ARM: dts: qcom: jflte: add reboot modes
+
+Write the restart reason the stock bootloader reads. Without it, a
+reboot with a charger plugged in ends up in charger mode.
+---
+ .../dts/qcom/qcom-apq8064-samsung-jflte.dts     | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
+index 429add46cccc..545a6e3e8cfe 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
+@@ -314,6 +314,23 @@ main_mic_bias: regulator-main-mic-bias {
+ 		pinctrl-0 = <&main_mic_bias_state>;
+ 	};
+ 
++	soc {
++		sram@2a03f000 {
++			compatible = "qcom,apq8064-imem", "syscon", "simple-mfd";
++			reg = <0x2a03f000 0x1000>;
++
++			reboot-mode {
++				compatible = "syscon-reboot-mode";
++				offset = <0x65c>;
++
++				mode-normal = <0x12345678>;
++				mode-bootloader = <0x77665500>;
++				mode-recovery = <0x77665502>;
++				mode-download = <0x12345671>;
++			};
++		};
++	};
++
+ 	sound {
+ 		compatible = "qcom,apq8064-tabla-snd-card";
+ 		model = "apq8064-tabla";
