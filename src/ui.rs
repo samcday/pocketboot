@@ -41,6 +41,9 @@ const INPUT: &str = "/dev/input";
 const UI_START_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_SLEEP: Duration = Duration::from_millis(16);
 const POWER_KEY_HOLD: Duration = Duration::from_millis(2500);
+const CHARGER_BLANK_AFTER: Duration = Duration::from_secs(15);
+const CHARGER_UNPLUG_POWER_OFF_AFTER: Duration = Duration::from_secs(5);
+const BLANKED_IDLE_SLEEP: Duration = Duration::from_millis(100);
 const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
 const FRAME_RATE_GAP_RESET: Duration = Duration::from_millis(250);
 const ANIMATION_LAB_SETTLE: Duration = Duration::from_millis(600);
@@ -74,6 +77,7 @@ pub(crate) struct BootMenuEntryInfo {
 #[derive(Debug)]
 pub(crate) enum Action {
     BootEntry(usize),
+    BootDefault,
 }
 
 pub(crate) struct Handle {
@@ -113,6 +117,7 @@ pub(crate) fn spawn(
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
+    charger_mode: bool,
 ) -> io::Result<Handle> {
     let (command_tx, command_rx) = async_channel::unbounded();
     let (action_tx, action_rx) = async_channel::unbounded();
@@ -124,6 +129,7 @@ pub(crate) fn spawn(
                 system_info,
                 drm_page_flips,
                 ui_animation_lab,
+                charger_mode,
                 command_rx,
                 action_tx,
             ) {
@@ -143,6 +149,7 @@ fn run(
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
+    charger_mode: bool,
     commands: async_channel::Receiver<Command>,
     actions: async_channel::Sender<Action>,
 ) -> Result<(), String> {
@@ -176,6 +183,8 @@ fn run(
     main_window.set_device_name(system_info.device_name.into());
     main_window.set_device_detail(system_info.device_detail.into());
     main_window.set_serialno(system_info.serialno.into());
+    main_window.set_charger_mode(charger_mode);
+    let charger_actions = actions.clone();
     main_window.on_power_action(move |action| {
         if ui_animation_lab {
             tracing::error!(
@@ -215,6 +224,7 @@ fn run(
     let mut commands = UiCommands::new(commands);
     let mut pointer_down = false;
     let mut power_press_context = PowerPressContext::BootMenu;
+    let mut charger = ChargerScreen::new(charger_mode && !ui_animation_lab);
     let mut page_flip_lab = DrmPageFlipLab::new(if ui_animation_lab { 0 } else { drm_page_flips });
     let mut animation_lab = UiAnimationLab::new(ui_animation_lab);
     let mut first_frame_logged = false;
@@ -247,8 +257,15 @@ fn run(
                 battery.poll(&main_window);
             }
             commands.poll(&main_window);
+            charger.poll(&main_window, &mut kms_display)?;
 
             for report in touch.poll(kms_display.width, kms_display.height) {
+                if charger.active {
+                    if matches!(report.kind, TouchKind::Down) {
+                        charger.wake(&window);
+                    }
+                    continue;
+                }
                 let position = logical_touch_position(report, window.scale_factor());
                 match report.kind {
                     TouchKind::Down => {
@@ -275,6 +292,10 @@ fn run(
             }
 
             for event in buttons.poll() {
+                if charger.active {
+                    charger.handle_button(event, &main_window, &window, &charger_actions);
+                    continue;
+                }
                 match event {
                     ButtonEvent::Previous => main_window.invoke_hardware_nav_previous(),
                     ButtonEvent::Next => main_window.invoke_hardware_nav_next(),
@@ -305,7 +326,7 @@ fn run(
 
         animation_lab.poll(&main_window, &mut kms_display)?;
 
-        let redrawn = kms_display.draw_if_needed(&window)?;
+        let redrawn = !charger.blanked && kms_display.draw_if_needed(&window)?;
         if redrawn && window.has_active_animations() {
             window.request_redraw();
         }
@@ -326,7 +347,9 @@ fn run(
         ) {
             tracing::info!(requested, completed, "POCKETBOOT_DRM_PAGE_FLIP_TEST_RESULT");
         }
-        if !redrawn && !window.has_active_animations() {
+        if charger.blanked {
+            thread::sleep(BLANKED_IDLE_SLEEP);
+        } else if !redrawn && !window.has_active_animations() {
             let sleep = slint::platform::duration_until_next_timer_update()
                 .map(|duration| duration.min(IDLE_SLEEP))
                 .unwrap_or(IDLE_SLEEP);
@@ -334,6 +357,106 @@ fn run(
                 thread::sleep(sleep);
             }
         }
+    }
+}
+
+/// The screen shown when plugging in a charger turned the phone on.
+struct ChargerScreen {
+    active: bool,
+    blanked: bool,
+    last_activity: Instant,
+    /// Only treat the charger as unplugged if we saw it plugged in first.
+    charger_seen: bool,
+    unplugged_since: Option<Instant>,
+    /// If a power press turns the screen back on, don't open the boot menu too.
+    swallow_power: bool,
+}
+
+impl ChargerScreen {
+    fn new(active: bool) -> Self {
+        if active {
+            tracing::info!("charger boot, showing the charging screen");
+        }
+        Self {
+            active,
+            blanked: false,
+            last_activity: Instant::now(),
+            charger_seen: false,
+            unplugged_since: None,
+            swallow_power: false,
+        }
+    }
+
+    fn wake(&mut self, window: &MinimalSoftwareWindow) {
+        self.last_activity = Instant::now();
+        if self.blanked {
+            self.blanked = false;
+            window.request_redraw();
+        }
+    }
+
+    fn leave(&mut self, main_window: &MainWindow) {
+        self.active = false;
+        main_window.set_charger_mode(false);
+    }
+
+    fn handle_button(
+        &mut self,
+        event: ButtonEvent,
+        main_window: &MainWindow,
+        window: &MinimalSoftwareWindow,
+        actions: &async_channel::Sender<Action>,
+    ) {
+        match event {
+            ButtonEvent::PowerPressed => {
+                self.swallow_power = self.blanked;
+                self.wake(window);
+            }
+            ButtonEvent::PowerShortPress => {
+                if !mem::take(&mut self.swallow_power) {
+                    self.leave(main_window);
+                }
+            }
+            ButtonEvent::OpenMenu => {
+                self.swallow_power = false;
+                self.leave(main_window);
+                if actions.try_send(Action::BootDefault).is_err() {
+                    tracing::debug!("UI action receiver disconnected");
+                }
+            }
+            ButtonEvent::PowerReleased | ButtonEvent::Previous | ButtonEvent::Next => {
+                self.wake(window);
+            }
+        }
+    }
+
+    fn poll(&mut self, main_window: &MainWindow, display: &mut KmsDisplay) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+
+        let online = main_window.get_charger_online();
+        if main_window.get_battery_known() {
+            self.charger_seen |= online;
+        }
+        if self.charger_seen && !online {
+            let since = *self.unplugged_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= CHARGER_UNPLUG_POWER_OFF_AFTER {
+                tracing::info!("charger unplugged, powering off");
+                if let Err(err) = power::power_off() {
+                    tracing::error!(error = %err, "power off failed");
+                }
+                self.unplugged_since = None;
+            }
+        } else {
+            self.unplugged_since = None;
+        }
+
+        if !self.blanked && self.last_activity.elapsed() >= CHARGER_BLANK_AFTER {
+            display.blank()?;
+            self.blanked = true;
+        }
+        Ok(())
     }
 }
 
@@ -812,6 +935,7 @@ fn apply_battery(window: &MainWindow, snapshot: Option<battery::Snapshot>) {
     };
 
     window.set_battery_known(true);
+    window.set_charger_online(snapshot.charger_online.unwrap_or(true));
     window.set_battery_percent(snapshot.percent.into());
     window.set_battery_status(match snapshot.status {
         battery::Status::Unknown => BatteryStatus::Unknown,
@@ -1407,6 +1531,17 @@ impl KmsDisplay {
             );
         }
 
+        Ok(())
+    }
+
+    /// Turns the display off. Drawing the next frame turns it back on.
+    fn blank(&mut self) -> Result<(), String> {
+        self.wait_for_page_flip()?;
+        self.card
+            .set_crtc(self.crtc, None, (0, 0), &[], None)
+            .map_err(|err| format!("disable DRM CRTC: {err}"))?;
+        self.posted = false;
+        tracing::info!("display blanked");
         Ok(())
     }
 
