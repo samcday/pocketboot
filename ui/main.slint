@@ -29,6 +29,8 @@ export component MainWindow inherits Window {
     in-out property <int> power-menu-selection: 0;
     in-out property <int> hold-action: 0;
     in-out property <int> damage-test-pattern: 0;
+    in-out property <bool> charger-mode: false;
+    in-out property <bool> charger-online: true;
     property <duration> hold-start-tick: 0ms;
     out property <float> hold-progress: root.hold-action == 0
         ? 0
@@ -712,6 +714,82 @@ export component MainWindow inherits Window {
     Text {
         visible: false;
         text: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%+-:/.()_ Welcome to serial Boot Menu Booting selected entry Loading kernel and preparing kexec Tap a bootable entry to start it use volume power Scanning local boot media No directly bootable entries found Power Cancel Shutdown Reboot Press and hold action seconds Keep holding navigate";
+    }
+
+    charger := Rectangle {
+        visible: root.charger-mode;
+        width: parent.width;
+        height: parent.height;
+        background: #000000;
+
+        charger-icon := Rectangle {
+            width: 320px;
+            height: 150px;
+            x: (parent.width - self.width - 16px) / 2;
+            y: parent.height / 2 - self.height - 40px;
+            background: #00000000;
+            border-color: #f8fafc;
+            border-width: 8px;
+            border-radius: 18px;
+
+            Rectangle {
+                x: 14px;
+                y: 14px;
+                width: (parent.width - 28px) * root.battery-percent / 100;
+                height: parent.height - 28px;
+                background: (root.battery-status == BatteryStatus.Charging || root.battery-status == BatteryStatus.Full) ? #22c55e : #f8fafc;
+                border-radius: 8px;
+            }
+        }
+
+        Rectangle {
+            width: 16px;
+            height: 60px;
+            x: charger-icon.x + charger-icon.width + 4px;
+            y: charger-icon.y + (charger-icon.height - self.height) / 2;
+            background: #f8fafc;
+            border-radius: 4px;
+        }
+
+        Text {
+            visible: root.battery-known;
+            width: parent.width;
+            y: charger-icon.y + charger-icon.height + 40px;
+            text: root.battery-percent + "%";
+            color: #f8fafc;
+            font-size: 96px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            width: parent.width;
+            y: charger-icon.y + charger-icon.height + 170px;
+            text: root.battery-status == BatteryStatus.Full ? "Fully charged"
+                : root.battery-status == BatteryStatus.Charging ? "Charging"
+                : !root.charger-online ? "Charger unplugged"
+                : "Not charging";
+            color: #94a3b8;
+            font-size: 40px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            width: parent.width;
+            y: parent.height - 160px;
+            text: "Press power for the boot menu";
+            color: #64748b;
+            font-size: 30px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            width: parent.width;
+            y: parent.height - 110px;
+            text: "Hold power to boot";
+            color: #64748b;
+            font-size: 30px;
+            horizontal-alignment: center;
+        }
     }
 
     damage-test-overlay := Rectangle {
