@@ -15,6 +15,8 @@ pub(crate) type Updates = mpsc::Receiver<Option<Snapshot>>;
 pub(crate) struct Snapshot {
     pub(crate) percent: u8,
     pub(crate) status: Status,
+    /// Whether any charger reports power, if one can tell.
+    pub(crate) charger_online: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +49,7 @@ fn watch(tx: mpsc::Sender<Option<Snapshot>>) {
                 Some(snapshot) => tracing::info!(
                     percent = snapshot.percent,
                     status = ?snapshot.status,
+                    charger_online = ?snapshot.charger_online,
                     "battery state updated"
                 ),
                 None if last.is_some() => tracing::info!("battery state unavailable"),
@@ -80,9 +83,26 @@ fn read_snapshot() -> Option<Snapshot> {
         return Some(Snapshot {
             percent,
             status: read_status(&path),
+            charger_online: read_charger_online(),
         });
     }
     None
+}
+
+fn read_charger_online() -> Option<bool> {
+    let mut online = None;
+    for entry in fs::read_dir(POWER_SUPPLY).ok()?.flatten() {
+        let path = entry.path();
+        if is_battery(&path) {
+            continue;
+        }
+        match read_trimmed(path.join("online")).as_deref() {
+            Some("0") => online = online.or(Some(false)),
+            Some(_) => return Some(true),
+            None => {}
+        }
+    }
+    online
 }
 
 fn is_battery(path: &Path) -> bool {
