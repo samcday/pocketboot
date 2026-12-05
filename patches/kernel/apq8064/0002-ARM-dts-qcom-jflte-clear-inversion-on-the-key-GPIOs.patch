@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Fri, 4 Dec 2026 20:54:11 +0100
+Subject: [PATCH] ARM: dts: qcom: jflte: clear inversion on the key GPIOs
+
+The stock bootloader leaves the volume key GPIOs inverted, so both keys
+read as pressed. Clear the inversion.
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
+index 1d9596a76cac..429add46cccc 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
+@@ -1112,6 +1112,7 @@ gpio_keys_default: gpio-keys-default-state {
+ 		input-enable;
+ 		bias-pull-up;
+ 		power-source = <PM8921_GPIO_S4>;
++		qcom,no-inversion;
+ 	};
+ 
+ 	/*

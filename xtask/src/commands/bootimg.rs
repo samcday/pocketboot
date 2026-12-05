@@ -300,12 +300,32 @@ fn write_bootimg(
     }
 
     match config.header_version {
-        0 => write_bootimg_v0(config, config_path, image, dtb, output),
-        2 => write_bootimg_v2(config, config_path, image, dtb, output),
-        version => Err(format!(
-            "boot image header version {version} is not supported yet; expected 0 or 2"
-        )),
+        0 => write_bootimg_v0(config, config_path, image, dtb, output)?,
+        2 => write_bootimg_v2(config, config_path, image, dtb, output)?,
+        version => {
+            return Err(format!(
+                "boot image header version {version} is not supported yet; expected 0 or 2"
+            ));
+        }
     }
+    check_bootimg_size(config, config_path, output)
+}
+
+fn check_bootimg_size(config: &BootImgConfig, config_path: &Path, output: &Path) -> Result<()> {
+    let Some(max_size) = config.max_size else {
+        return Ok(());
+    };
+    let size = fs::metadata(output)
+        .map_err(|err| format!("stat {}: {err}", output.display()))?
+        .len();
+    if size > max_size {
+        return Err(format!(
+            "{}: boot image is {size} bytes, over max_size {max_size} set in {}",
+            output.display(),
+            config_path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn write_bootimg_v2(
@@ -1055,6 +1075,46 @@ mod tests {
         assert_eq!(u32_at(&bootimg, 8), 9);
         assert_eq!(u32_at(&bootimg, 40), 0);
         assert_eq!(&bootimg[2048..2057], b"kerneldtb");
+
+        fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
+    fn max_size_rejects_oversized_boot_images() {
+        let temp_dir = unique_test_dir("max-size");
+        let kernel_path = temp_dir.join("zImage");
+        let dtb_path = temp_dir.join("board.dtb");
+        let output_path = temp_dir.join("boot.img");
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::write(&kernel_path, b"kernel").unwrap();
+        fs::write(&dtb_path, b"dtb").unwrap();
+
+        let mut config = BootImgConfig {
+            header_version: 0,
+            page_size: 2048,
+            append_dtb: true,
+            max_size: Some(3 * 2048),
+            ..Default::default()
+        };
+        write_bootimg(
+            &config,
+            Path::new("test.toml"),
+            &kernel_path,
+            &dtb_path,
+            &output_path,
+        )
+        .unwrap();
+
+        config.max_size = Some(2048);
+        let err = write_bootimg(
+            &config,
+            Path::new("test.toml"),
+            &kernel_path,
+            &dtb_path,
+            &output_path,
+        )
+        .unwrap_err();
+        assert!(err.contains("over max_size 2048"), "{err}");
 
         fs::remove_dir_all(temp_dir).unwrap();
     }
