@@ -96,7 +96,14 @@ async fn run() -> Result<()> {
     };
     let drm_page_flips = drm_page_flips(&cmdline);
     let ui_animation_lab = cmdline.is_set(UI_ANIMATION_LAB_CMDLINE_PARAM);
-    let ui = match ui::spawn(battery, system_info, drm_page_flips, ui_animation_lab) {
+    let charger_mode = charger_boot(&cmdline);
+    let ui = match ui::spawn(
+        battery,
+        system_info,
+        drm_page_flips,
+        ui_animation_lab,
+        charger_mode,
+    ) {
         Ok(handle) => Some(handle),
         Err(err) => {
             tracing::warn!(error = %err, "failed to spawn UI thread");
@@ -212,6 +219,7 @@ async fn run_boot_coordinator(
     let mut bootable_entry_indices: Vec<usize> = Vec::new();
     let mut discovery_complete = false;
     let mut fastboot_requested_default = false;
+    let mut ui_requested_default = false;
     tracing::info!("waiting for UI boot selection or fastboot exit");
 
     loop {
@@ -231,7 +239,22 @@ async fn run_boot_coordinator(
                     source = %entry.source.display(),
                     "booting UI-selected entry"
                 );
-                return boot_discovered_entry(entry);
+                if let Err(err) = boot_discovered_entry(entry) {
+                    tracing::error!(error = %err, "boot failed; staying in the boot menu");
+                    // Resend the entries so the menu stops showing "Booting selected entry".
+                    if let Some(ui) = ui {
+                        let (_, menu_entries) = boot_menu_entries(&boot_entries);
+                        ui.update_boot_entries(menu_entries, discovery_complete);
+                    }
+                }
+            }
+            CoordinatorEvent::UiAction(ui::Action::BootDefault) => {
+                if discovery_complete {
+                    boot_default_or_stay(&boot_entries);
+                } else {
+                    tracing::info!("waiting for boot discovery before default boot");
+                    ui_requested_default = true;
+                }
             }
             CoordinatorEvent::Fastboot(result) => {
                 let action = result?;
@@ -271,6 +294,10 @@ async fn run_boot_coordinator(
                 if fastboot_requested_default {
                     boot_default_entry(&boot_entries)?;
                     return Ok(());
+                }
+                if ui_requested_default {
+                    ui_requested_default = false;
+                    boot_default_or_stay(&boot_entries);
                 }
                 tracing::info!("boot discovery complete; holding for fastboot or UI selection");
             }
@@ -355,6 +382,14 @@ fn log_boot_entries(entries: &[bootflow::BootEntry]) {
     }
 }
 
+/// True if the phone was turned on by plugging in a charger.
+fn charger_boot(cmdline: &cmdline::KernelCommandLine) -> bool {
+    cmdline
+        .values("androidboot.mode")
+        .any(|mode| mode == "charger")
+        || cmdline.value("androidboot.bootchg") == Some("true")
+}
+
 fn boot_default_entry(boot_entries: &[bootflow::BootEntry]) -> Result<()> {
     if let Some(entry) = boot_entries
         .iter()
@@ -366,6 +401,14 @@ fn boot_default_entry(boot_entries: &[bootflow::BootEntry]) -> Result<()> {
         tracing::warn!("boot entries were discovered, but none are directly bootable yet");
     }
     Ok(())
+}
+
+/// Like `boot_default_entry`, but only logs errors. We are init, so exiting
+/// would panic the kernel.
+fn boot_default_or_stay(boot_entries: &[bootflow::BootEntry]) {
+    if let Err(err) = boot_default_entry(boot_entries) {
+        tracing::error!(error = %err, "default boot failed; staying in the boot menu");
+    }
 }
 
 fn boot_discovered_entry(entry: &bootflow::BootEntry) -> Result<()> {
@@ -756,6 +799,18 @@ fn format_size(sectors: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_charger_boot() {
+        let charger = |line| charger_boot(&cmdline::KernelCommandLine::parse(line));
+
+        assert!(charger("console=ttyMSM0 androidboot.mode=charger"));
+        assert!(charger("androidboot.bootchg=true"));
+        assert!(!charger(
+            "androidboot.mode=normal androidboot.bootchg=false"
+        ));
+        assert!(!charger("console=ttyMSM0"));
+    }
 
     #[test]
     fn parses_androidboot_serialno() {
