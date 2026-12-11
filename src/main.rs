@@ -243,7 +243,7 @@ async fn run_boot_coordinator(
             }
             CoordinatorEvent::UiAction(ui::Action::BootDefault) => {
                 if discovery_complete {
-                    boot_default_entry(&boot_entries)?;
+                    boot_default_or_stay(&boot_entries);
                 } else {
                     tracing::info!("waiting for boot discovery before default boot");
                     ui_requested_default = true;
@@ -290,7 +290,7 @@ async fn run_boot_coordinator(
                 }
                 if ui_requested_default {
                     ui_requested_default = false;
-                    boot_default_entry(&boot_entries)?;
+                    boot_default_or_stay(&boot_entries);
                 }
                 tracing::info!("boot discovery complete; holding for fastboot or UI selection");
             }
@@ -394,6 +394,14 @@ fn boot_default_entry(boot_entries: &[bootflow::BootEntry]) -> Result<()> {
         tracing::warn!("boot entries were discovered, but none are directly bootable yet");
     }
     Ok(())
+}
+
+/// Like `boot_default_entry`, but only logs errors. We are init, so exiting
+/// would panic the kernel.
+fn boot_default_or_stay(boot_entries: &[bootflow::BootEntry]) {
+    if let Err(err) = boot_default_entry(boot_entries) {
+        tracing::error!(error = %err, "default boot failed; staying in the boot menu");
+    }
 }
 
 fn boot_discovered_entry(entry: &bootflow::BootEntry) -> Result<()> {
