@@ -43,6 +43,9 @@ const IDLE_SLEEP: Duration = Duration::from_millis(16);
 const POWER_KEY_HOLD: Duration = Duration::from_millis(2500);
 const CHARGER_BLANK_AFTER: Duration = Duration::from_secs(15);
 const CHARGER_UNPLUG_POWER_OFF_AFTER: Duration = Duration::from_secs(5);
+/// Used if we never saw the charger. We wait longer in case its driver is just
+/// slow to start.
+const CHARGER_ABSENT_POWER_OFF_AFTER: Duration = Duration::from_secs(30);
 const BLANKED_IDLE_SLEEP: Duration = Duration::from_millis(100);
 const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
 const FRAME_RATE_GAP_RESET: Duration = Duration::from_millis(250);
@@ -365,7 +368,7 @@ struct ChargerScreen {
     active: bool,
     blanked: bool,
     last_activity: Instant,
-    /// Only treat the charger as unplugged if we saw it plugged in first.
+    /// Set once we have seen the charger plugged in.
     charger_seen: bool,
     unplugged_since: Option<Instant>,
     /// If a power press turns the screen back on, don't open the boot menu too.
@@ -439,9 +442,15 @@ impl ChargerScreen {
         if main_window.get_battery_known() {
             self.charger_seen |= online;
         }
-        if self.charger_seen && !online {
+        // `online` defaults to true, so false means a driver reported no charger.
+        if !online {
+            let power_off_after = if self.charger_seen {
+                CHARGER_UNPLUG_POWER_OFF_AFTER
+            } else {
+                CHARGER_ABSENT_POWER_OFF_AFTER
+            };
             let since = *self.unplugged_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= CHARGER_UNPLUG_POWER_OFF_AFTER {
+            if since.elapsed() >= power_off_after {
                 tracing::info!("charger unplugged, powering off");
                 if let Err(err) = power::power_off() {
                     tracing::error!(error = %err, "power off failed");
