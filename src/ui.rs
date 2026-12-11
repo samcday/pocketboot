@@ -186,6 +186,8 @@ fn run(
     main_window.set_device_name(system_info.device_name.into());
     main_window.set_device_detail(system_info.device_detail.into());
     main_window.set_serialno(system_info.serialno.into());
+    // Don't draw the charging screen over the menu in the animation lab.
+    let charger_mode = charger_mode && !ui_animation_lab;
     main_window.set_charger_mode(charger_mode);
     let charger_actions = actions.clone();
     main_window.on_power_action(move |action| {
@@ -227,7 +229,7 @@ fn run(
     let mut commands = UiCommands::new(commands);
     let mut pointer_down = false;
     let mut power_press_context = PowerPressContext::BootMenu;
-    let mut charger = ChargerScreen::new(charger_mode && !ui_animation_lab);
+    let mut charger = ChargerScreen::new(charger_mode);
     let mut page_flip_lab = DrmPageFlipLab::new(if ui_animation_lab { 0 } else { drm_page_flips });
     let mut animation_lab = UiAnimationLab::new(ui_animation_lab);
     let mut first_frame_logged = false;
