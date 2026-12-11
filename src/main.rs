@@ -239,7 +239,14 @@ async fn run_boot_coordinator(
                     source = %entry.source.display(),
                     "booting UI-selected entry"
                 );
-                return boot_discovered_entry(entry);
+                if let Err(err) = boot_discovered_entry(entry) {
+                    tracing::error!(error = %err, "boot failed; staying in the boot menu");
+                    // Resend the entries so the menu stops showing "Booting selected entry".
+                    if let Some(ui) = ui {
+                        let (_, menu_entries) = boot_menu_entries(&boot_entries);
+                        ui.update_boot_entries(menu_entries, discovery_complete);
+                    }
+                }
             }
             CoordinatorEvent::UiAction(ui::Action::BootDefault) => {
                 if discovery_complete {
