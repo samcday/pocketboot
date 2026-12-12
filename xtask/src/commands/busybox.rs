@@ -24,6 +24,10 @@ const BUSYBOX_RECIPE_VERSION: u32 = 5;
 const BUSYBOX_EDITING_MAX_LEN: u32 = 4096;
 const BUSYBOX_DOWNLOADS_URL: &str = "https://busybox.net/downloads/";
 const BUSYBOX_MIRROR_URL: &str = "https://sources.buildroot.net/busybox/";
+// Only used when the latest release cannot be looked up.
+const BUSYBOX_FALLBACK_VERSION: &str = "1.38.0";
+const BUSYBOX_FALLBACK_SHA256: &str =
+    "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2";
 
 #[derive(Debug)]
 struct BusyBoxRelease {
@@ -128,7 +132,7 @@ pub(super) fn build(
     target: &str,
     features: &FeatureSet,
 ) -> Result<BusyBoxInstall> {
-    let release = latest_busybox_release()?;
+    let release = busybox_release();
     let paths = BusyBoxPaths::new(target_dir, &release.version, target, features);
     let input = stamp_input(&release, target, features);
 
@@ -438,6 +442,16 @@ fn latest_busybox_release() -> Result<BusyBoxRelease> {
         .to_string();
 
     Ok(BusyBoxRelease { version, sha256 })
+}
+
+fn busybox_release() -> BusyBoxRelease {
+    latest_busybox_release().unwrap_or_else(|err| {
+        eprintln!("{err}, using BusyBox {BUSYBOX_FALLBACK_VERSION}");
+        BusyBoxRelease {
+            version: BUSYBOX_FALLBACK_VERSION.to_string(),
+            sha256: BUSYBOX_FALLBACK_SHA256.to_string(),
+        }
+    })
 }
 
 fn open_busybox_archive(release: &BusyBoxRelease) -> Result<File> {
