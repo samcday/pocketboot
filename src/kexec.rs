@@ -1263,15 +1263,21 @@ mod fdt {
         Ok(ranges)
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     const SPIN_TABLE_COMPAT: &[u8] = b"pocketboot,spin-table-v1";
+    #[cfg(any(target_arch = "aarch64", test))]
     const SPIN_TABLE_BYTES: u64 = 0x1000;
+    #[cfg(any(target_arch = "aarch64", test))]
     const SPIN_TABLE_SLOTS: u64 = 0x400;
+    #[cfg(any(target_arch = "aarch64", test))]
     const SPIN_TABLE_STRIDE: u64 = 0x80;
 
+    #[cfg(any(target_arch = "aarch64", test))]
     struct SpinTableContract {
         base: u64,
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     /// Preserve the running CPUs' boot protocol when a boot entry supplies its
     /// own DTB. An unowned spin-table cannot safely be guessed into this ABI.
     pub(super) fn graft_spin_table(dtb: &[u8], live_dtb: &[u8]) -> io::Result<Vec<u8>> {
@@ -1325,6 +1331,7 @@ mod fdt {
         build_contract_tree(dtb, &target, &reservations)
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn validate_parking_reserve_map(dtb: &[u8], contract: &SpinTableContract) -> io::Result<bool> {
         let header = Header::parse(dtb)?;
         let end = contract.base + SPIN_TABLE_BYTES;
@@ -1340,6 +1347,7 @@ mod fdt {
         Ok(already_reserved)
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn cpu_nodes(root: &ContractNode) -> io::Result<std::collections::BTreeMap<u64, usize>> {
         let cpus = root
             .child(b"cpus")
@@ -1367,6 +1375,7 @@ mod fdt {
         Ok(result)
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn spin_table_contract(root: &ContractNode) -> io::Result<Option<SpinTableContract>> {
         let has_spin_table_cpu = root.child(b"cpus").is_some_and(|cpus| {
             cpus.children.iter().any(|cpu| {
@@ -1437,6 +1446,7 @@ mod fdt {
         Ok(Some(SpinTableContract { base }))
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn reserved_cells(root: &ContractNode, reserved: &ContractNode) -> io::Result<(u32, u32)> {
         if !reserved.enabled() || reserved.get(b"ranges") != Some(&[]) {
             return invalid_data(
@@ -1468,6 +1478,7 @@ mod fdt {
         Ok(Some((address_cells, size_cells)))
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn graft_parking_reservation(
         root: &mut ContractNode,
         contract: &SpinTableContract,
@@ -1536,6 +1547,7 @@ mod fdt {
         Ok(())
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn encode_cells(value: u64, count: u32) -> io::Result<Vec<u8>> {
         match count {
             1 if value <= u32::MAX as u64 => Ok((value as u32).to_be_bytes().to_vec()),
@@ -1544,18 +1556,21 @@ mod fdt {
         }
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     struct PowerDomainProvider {
         phandle: u32,
         cells: u32,
         psci: bool,
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn is_psci(node: &ContractNode) -> bool {
         [b"arm,psci".as_slice(), b"arm,psci-0.2", b"arm,psci-1.0"]
             .iter()
             .any(|value| node.compatible(value))
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn power_domain_providers(root: &ContractNode) -> io::Result<Vec<PowerDomainProvider>> {
         fn visit(
             node: &ContractNode,
@@ -1590,6 +1605,7 @@ mod fdt {
         Ok(providers)
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn remove_psci_cpu_domains(
         cpu: &mut ContractNode,
         providers: &[PowerDomainProvider],
@@ -1653,6 +1669,7 @@ mod fdt {
         Ok(())
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn disable_psci(node: &mut ContractNode) {
         if is_psci(node) {
             node.set(PROP_STATUS, b"disabled\0");
@@ -1700,6 +1717,7 @@ mod fdt {
             }
         }
 
+        #[cfg(any(target_arch = "aarch64", test))]
         fn remove(&mut self, name: &[u8]) {
             self.props.retain(|(key, _)| key != name);
         }
@@ -1712,6 +1730,7 @@ mod fdt {
             self.get(PROP_STATUS).is_none_or(property_status_enabled)
         }
 
+        #[cfg(any(target_arch = "aarch64", test))]
         fn compatible(&self, value: &[u8]) -> bool {
             self.get(b"compatible")
                 .is_some_and(|list| list.split(|byte| *byte == 0).any(|item| item == value))
@@ -1723,6 +1742,7 @@ mod fdt {
                 .unwrap_or(Ok(default))
         }
 
+        #[cfg(any(target_arch = "aarch64", test))]
         fn write(&self, structure: &mut Vec<u8>, strings: &mut Vec<u8>) -> io::Result<()> {
             write_begin_node(structure, &self.name);
             for (name, value) in &self.props {
@@ -1809,6 +1829,7 @@ mod fdt {
         }
     }
 
+    #[cfg(any(target_arch = "aarch64", test))]
     fn build_contract_tree(
         dtb: &[u8],
         root: &ContractNode,
