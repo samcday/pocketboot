@@ -29,16 +29,6 @@ cargo xtask build
 
 (You will need a bunch of undocumented cross-compile toolchain deps, sorry about that)
 
-### Releasing
-
-Push a `v*` tag. CI builds every device and publishes the images in a GitHub
-release.
-
-```sh
-git tag -a v0.1.0 -m "pocketboot v0.1.0"
-git push origin v0.1.0
-```
-
 ### Kernel sources
 
 Builds prefer an explicit `KERNEL_TREE` argument, then an attached Delta kernel
