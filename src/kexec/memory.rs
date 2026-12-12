@@ -48,11 +48,11 @@ fn add_range(ranges: &mut Vec<PhysRange>, range: PhysRange) {
     ranges.sort_by_key(|range| range.start);
     let mut merged: Vec<PhysRange> = Vec::new();
     for range in ranges.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            if range.start <= last.end {
-                last.end = last.end.max(range.end);
-                continue;
-            }
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
         }
         merged.push(range);
     }
@@ -66,15 +66,15 @@ pub(super) fn subtract_range(ranges: &mut Vec<PhysRange>, remove: PhysRange) {
             updated.push(range);
             continue;
         }
-        if range.start < remove.start {
-            if let Some(left) = PhysRange::new(range.start, remove.start.min(range.end)) {
-                updated.push(left);
-            }
+        if range.start < remove.start
+            && let Some(left) = PhysRange::new(range.start, remove.start.min(range.end))
+        {
+            updated.push(left);
         }
-        if remove.end < range.end {
-            if let Some(right) = PhysRange::new(remove.end.max(range.start), range.end) {
-                updated.push(right);
-            }
+        if remove.end < range.end
+            && let Some(right) = PhysRange::new(remove.end.max(range.start), range.end)
+        {
+            updated.push(right);
         }
     }
     *ranges = updated;

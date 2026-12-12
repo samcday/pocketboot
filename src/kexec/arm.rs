@@ -45,7 +45,7 @@ impl ZImage {
             return invalid("zImage lacks size extensions; refusing to guess decompression space");
         }
         let mut cursor = le32(image, 0x38)? as usize;
-        if cursor < 60 || cursor % 4 != 0 {
+        if cursor < 60 || !cursor.is_multiple_of(4) {
             return invalid("invalid zImage extension table offset");
         }
         let mut run_size = None;
