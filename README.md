@@ -50,9 +50,6 @@ volume-up to confirm, then:
 heimdall flash --BOOT <image>.img
 ```
 
-On the Galaxy A5U and Tab A, if you already run lk2nd, use the fastboot commands
-from lk2nd instead. That keeps lk2nd installed.
-
 ## Quickstart
 
 Prebuilt boot images are attached to each
