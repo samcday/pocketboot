@@ -13,6 +13,23 @@ into it.
   <img src="docs/screenshots/charging.png" alt="Charging screen" width="240">
 </p>
 
+## Supported devices
+
+| Device | Build name |
+| --- | --- |
+| DragonBoard 410c (kernel only, no boot image) | `qcom/apq8016-sbc` |
+| Google Pixel 3a | `qcom/sdm670-google-sargo` |
+| Google Pixel 3 XL | `qcom/sdm845-google-crosshatch` |
+| OnePlus 6 | `qcom/sdm845-oneplus-enchilada` |
+| OnePlus 6T | `qcom/sdm845-oneplus-fajita` |
+| Samsung Galaxy A5U (EUR) | `qcom/msm8916-samsung-a5u-eur` |
+| Samsung Galaxy Express GT-I8730 | `qcom/msm8930-samsung-expressltexx` |
+| Samsung Galaxy J7 (2016) | `exynos/exynos7870-j7xelte` |
+| Samsung Galaxy S4 GT-I9505 | `qcom/apq8064-samsung-jflte` |
+| Samsung Galaxy Tab A 9.7 (2015) | `qcom/msm8916-samsung-gt510` |
+| Sony Xperia M2 | `qcom/msm8926-sony-xperia-yukon-eagle` |
+| Xiaomi Mi A2 Lite (needs your own kernel tree) | `qcom/msm8953-xiaomi-daisy` |
+
 ## Quickstart
 
 There will be prebuilt binaries available.
