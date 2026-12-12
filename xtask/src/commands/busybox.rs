@@ -25,6 +25,7 @@ const BUSYBOX_EDITING_MAX_LEN: u32 = 4096;
 const BUSYBOX_ARCHIVE_SHA256: &str =
     "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2";
 const BUSYBOX_SOURCE_URL: &str = "https://busybox.net/downloads/busybox-1.38.0.tar.bz2";
+const BUSYBOX_MIRROR_URL: &str = "https://sources.buildroot.net/busybox/busybox-1.38.0.tar.bz2";
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct BusyBoxArgs {
@@ -369,7 +370,10 @@ fn open_busybox_archive() -> Result<File> {
         .freshness_lifetime(u64::MAX)
         .build()
         .map_err(|err| format!("create BusyBox download cache: {err}"))?;
-    open_verified_archive(&cache, BUSYBOX_SOURCE_URL, BUSYBOX_ARCHIVE_SHA256)
+    open_verified_archive(&cache, BUSYBOX_SOURCE_URL, BUSYBOX_ARCHIVE_SHA256).or_else(|err| {
+        eprintln!("{err}, trying the mirror");
+        open_verified_archive(&cache, BUSYBOX_MIRROR_URL, BUSYBOX_ARCHIVE_SHA256)
+    })
 }
 
 fn open_verified_archive(cache: &cached_path::Cache, url: &str, sha256: &str) -> Result<File> {
