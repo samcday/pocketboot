@@ -77,6 +77,15 @@ pub(crate) struct BootMenuEntryInfo {
     pub(crate) badge: String,
 }
 
+/// What the UI shows first.
+#[derive(Debug)]
+pub(crate) enum Screen {
+    Menu,
+    Charger,
+    /// Just the logo, until `Handle::show_menu`. Signals once it is on screen.
+    Splash(async_channel::Sender<()>),
+}
+
 #[derive(Debug)]
 pub(crate) enum Action {
     BootEntry(usize),
@@ -103,12 +112,19 @@ impl Handle {
         }
     }
 
+    pub(crate) fn show_menu(&self) {
+        if self.commands.try_send(Command::ShowMenu).is_err() {
+            tracing::debug!("UI command channel disconnected");
+        }
+    }
+
     pub(crate) fn action_receiver(&self) -> async_channel::Receiver<Action> {
         self.actions.clone()
     }
 }
 
 enum Command {
+    ShowMenu,
     SetBootEntries {
         entries: Vec<BootMenuEntryInfo>,
         scan_complete: bool,
@@ -120,7 +136,7 @@ pub(crate) fn spawn(
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
-    charger_mode: bool,
+    screen: Screen,
 ) -> io::Result<Handle> {
     let (command_tx, command_rx) = async_channel::unbounded();
     let (action_tx, action_rx) = async_channel::unbounded();
@@ -132,7 +148,7 @@ pub(crate) fn spawn(
                 system_info,
                 drm_page_flips,
                 ui_animation_lab,
-                charger_mode,
+                screen,
                 command_rx,
                 action_tx,
             ) {
@@ -147,21 +163,12 @@ pub(crate) fn spawn(
     })
 }
 
-/// Replaces what the bootloader left on screen with a black frame. The display
-/// stays ours while the returned handle lives, so kexec turns it off cleanly.
-pub(crate) fn blank_display() -> Result<impl Sized, String> {
-    let mut display = KmsDisplay::wait_open(UI_START_TIMEOUT)?;
-    // New dumb buffers are zeroed.
-    display.present(0)?;
-    Ok(display)
-}
-
 fn run(
     battery: Option<battery::Updates>,
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
-    charger_mode: bool,
+    screen: Screen,
     commands: async_channel::Receiver<Command>,
     actions: async_channel::Sender<Action>,
 ) -> Result<(), String> {
@@ -196,8 +203,9 @@ fn run(
     main_window.set_device_detail(system_info.device_detail.into());
     main_window.set_serialno(system_info.serialno.into());
     // Don't draw the charging screen over the menu in the animation lab.
-    let charger_mode = charger_mode && !ui_animation_lab;
+    let charger_mode = matches!(screen, Screen::Charger) && !ui_animation_lab;
     main_window.set_charger_mode(charger_mode);
+    main_window.set_splash_mode(matches!(screen, Screen::Splash(_)));
     let charger_actions = actions.clone();
     main_window.on_power_action(move |action| {
         if ui_animation_lab {
@@ -274,6 +282,9 @@ fn run(
             charger.poll(&main_window, &mut kms_display)?;
 
             for report in touch.poll(kms_display.width, kms_display.height) {
+                if main_window.get_splash_mode() {
+                    continue;
+                }
                 if charger.active {
                     if matches!(report.kind, TouchKind::Down) {
                         charger.wake(&window);
@@ -306,6 +317,9 @@ fn run(
             }
 
             for event in buttons.poll() {
+                if main_window.get_splash_mode() {
+                    continue;
+                }
                 if charger.active {
                     charger.handle_button(event, &main_window, &window, &charger_actions);
                     continue;
@@ -346,6 +360,9 @@ fn run(
         }
         if redrawn && !first_frame_logged {
             first_frame_logged = true;
+            if let Screen::Splash(shown) = &screen {
+                let _ = shown.try_send(());
+            }
             tracing::debug!(
                 frame = kms_display.submitted_frames,
                 since_ui_start_us = duration_us(ui_start.elapsed()),
@@ -890,6 +907,7 @@ impl UiCommands {
 
 fn apply_command(window: &MainWindow, command: Command) {
     match command {
+        Command::ShowMenu => window.set_splash_mode(false),
         Command::SetBootEntries {
             entries,
             scan_complete,

@@ -30,6 +30,7 @@ export component MainWindow inherits Window {
     in-out property <int> hold-action: 0;
     in-out property <int> damage-test-pattern: 0;
     in-out property <bool> charger-mode: false;
+    in-out property <bool> splash-mode: false;
     in-out property <bool> charger-online: true;
     property <duration> hold-start-tick: 0ms;
     out property <float> hold-progress: root.hold-action == 0
@@ -826,6 +827,53 @@ export component MainWindow inherits Window {
                 : root.damage-test-pattern == 3 ? #ffea00
                 : root.damage-test-pattern == 4 ? #76ff03
                 : #d500f9;
+        }
+    }
+
+    Rectangle {
+        visible: root.splash-mode;
+        width: parent.width;
+        height: parent.height;
+        background: #000000;
+
+        pocket := Rectangle {
+            width: 140px;
+            height: 120px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height / 2 - self.height - 20px;
+            border-color: #7dd3fc;
+            border-width: 8px;
+            border-top-left-radius: 10px;
+            border-top-right-radius: 10px;
+            border-bottom-left-radius: 60px;
+            border-bottom-right-radius: 60px;
+        }
+
+        HorizontalLayout {
+            y: pocket.y + pocket.height + 30px;
+            height: 90px;
+            alignment: center;
+
+            Text {
+                text: "pocket";
+                color: #f8fafc;
+                font-size: 72px;
+            }
+
+            Text {
+                text: "boot";
+                color: #7dd3fc;
+                font-size: 72px;
+            }
+        }
+
+        Text {
+            width: parent.width;
+            y: parent.height - 110px;
+            text: "Volume down for the boot menu";
+            color: #64748b;
+            font-size: 30px;
+            horizontal-alignment: center;
         }
     }
 }

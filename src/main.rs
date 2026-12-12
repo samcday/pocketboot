@@ -103,23 +103,24 @@ async fn run() -> Result<()> {
     let (event_tx, event_rx) = async_channel::unbounded();
     spawn_boot_discovery(event_tx.clone());
 
-    let menu_requested = charger_mode
-        || cmdline.is_set(MENU_CMDLINE_PARAM)
-        || drm_page_flips > 0
-        || ui_animation_lab;
-    if !menu_requested && let Some(entries) = autoboot(&event_rx).await {
-        // Hand the finished scan back for the boot menu to show.
-        let _ = event_tx
-            .send(CoordinatorEvent::DiscoveryComplete(entries))
-            .await;
-    }
-
+    let autoboot_wanted = !charger_mode
+        && !cmdline.is_set(MENU_CMDLINE_PARAM)
+        && drm_page_flips == 0
+        && !ui_animation_lab;
+    let (splash_tx, splash_shown) = async_channel::bounded(1);
+    let screen = if charger_mode {
+        ui::Screen::Charger
+    } else if autoboot_wanted {
+        ui::Screen::Splash(splash_tx)
+    } else {
+        ui::Screen::Menu
+    };
     let ui = match ui::spawn(
         battery,
         system_info,
         drm_page_flips,
         ui_animation_lab,
-        charger_mode,
+        screen,
     ) {
         Ok(handle) => Some(handle),
         Err(err) => {
@@ -127,6 +128,17 @@ async fn run() -> Result<()> {
             None
         }
     };
+    if autoboot_wanted {
+        if let Some(entries) = autoboot(&event_rx, splash_shown).await {
+            // Hand the finished scan back for the boot menu to show.
+            let _ = event_tx
+                .send(CoordinatorEvent::DiscoveryComplete(entries))
+                .await;
+        }
+        if let Some(ui) = &ui {
+            ui.show_menu();
+        }
+    }
     let gadget = gadget::Gadget::new(serialno.clone());
     let acm = cmdline.is_set(ACM_CMDLINE_PARAM);
     let fastboot_thread = gadget
@@ -226,14 +238,13 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
     });
 }
 
-/// Boots the default entry behind a black screen. Only returns if the boot
+/// Boots the default entry while the splash is up. Only returns if the boot
 /// menu has to take over, with the boot entries if the scan finished.
 async fn autoboot(
     events: &async_channel::Receiver<CoordinatorEvent>,
+    splash_shown: async_channel::Receiver<()>,
 ) -> Option<Vec<bootflow::BootEntry>> {
     let mut menu_key = ui::MenuKey::watch();
-    let _display = ui::blank_display()
-        .inspect_err(|err| tracing::warn!(error = %err, "failed to blank the display"));
     let discovery = async {
         while let Ok(event) = events.recv().await {
             if let CoordinatorEvent::DiscoveryComplete(entries) = event {
@@ -248,6 +259,8 @@ async fn autoboot(
         None
     };
     let entries = futures_lite::future::or(discovery, timeout).await?;
+    // Fails at once if there is no display to show it on.
+    let _ = splash_shown.recv().await;
     if menu_key.pressed() {
         tracing::info!("volume-down pressed; entering the boot menu");
     } else {
