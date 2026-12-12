@@ -9,6 +9,7 @@ on:
       - synchronize
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -298,3 +299,32 @@ jobs:
           name: ${{ matrix.artifact }}
           path: target/kernel/${{ matrix.device }}/boot.img
           if-no-files-found: error
+
+  release:
+    name: Publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [rust-hygiene, kernel-bootimg]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download boot images
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bootimg-*
+          path: artifacts
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          for image in artifacts/bootimg-*/boot.img; do
+            name="$(basename "$(dirname "$image")")"
+            cp "$image" "dist/${name#bootimg-}.img"
+          done
+          (cd dist && sha256sum -- *.img > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
