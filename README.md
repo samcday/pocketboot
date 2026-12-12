@@ -8,8 +8,10 @@ into it.
 
 ## Screenshots
 
-<img src="docs/screenshots/boot-menu.png" alt="Boot menu on a Samsung Galaxy S4" width="240">
-<img src="docs/screenshots/charging.png" alt="Charging screen" width="240">
+<p>
+  <img src="docs/screenshots/boot-menu.png" alt="Boot menu on a Samsung Galaxy S4" width="240">
+  <img src="docs/screenshots/charging.png" alt="Charging screen" width="240">
+</p>
 
 ## Quickstart
 
