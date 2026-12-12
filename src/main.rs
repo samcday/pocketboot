@@ -128,13 +128,9 @@ async fn run() -> Result<()> {
             None
         }
     };
+    let mut scanned = None;
     if autoboot_wanted {
-        if let Some(entries) = autoboot(&event_rx, splash_shown).await {
-            // Hand the finished scan back for the boot menu to show.
-            let _ = event_tx
-                .send(CoordinatorEvent::DiscoveryComplete(entries))
-                .await;
-        }
+        scanned = Some(autoboot(&event_rx, splash_shown).await);
         if let Some(ui) = &ui {
             ui.show_menu();
         }
@@ -163,7 +159,7 @@ async fn run() -> Result<()> {
     spawn_fastboot_joiner(fastboot_thread, event_tx.clone());
     drop(event_tx);
 
-    run_boot_coordinator(ui.as_ref(), event_rx).await?;
+    run_boot_coordinator(ui.as_ref(), event_rx, scanned).await?;
     Ok(())
 }
 
@@ -239,16 +235,19 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
 }
 
 /// Boots the default entry while the splash is up. Only returns if the boot
-/// menu has to take over, with the boot entries if the scan finished.
+/// menu has to take over, with how far the scan got.
 async fn autoboot(
     events: &async_channel::Receiver<CoordinatorEvent>,
     splash_shown: async_channel::Receiver<()>,
-) -> Option<Vec<bootflow::BootEntry>> {
+) -> CoordinatorEvent {
     let mut menu_key = ui::MenuKey::watch();
+    let mut found = Vec::new();
     let discovery = async {
         while let Ok(event) = events.recv().await {
-            if let CoordinatorEvent::DiscoveryComplete(entries) = event {
-                return Some(entries);
+            match event {
+                CoordinatorEvent::DiscoveryUpdate(entries) => found = entries,
+                CoordinatorEvent::DiscoveryComplete(entries) => return Some(entries),
+                _ => {}
             }
         }
         None
@@ -258,7 +257,10 @@ async fn autoboot(
         tracing::warn!("boot discovery is slow; entering the boot menu");
         None
     };
-    let entries = futures_lite::future::or(discovery, timeout).await?;
+    let finished = futures_lite::future::or(discovery, timeout).await;
+    let Some(entries) = finished else {
+        return CoordinatorEvent::DiscoveryUpdate(found);
+    };
     // Fails at once if there is no display to show it on.
     let _ = splash_shown.recv().await;
     if menu_key.pressed() {
@@ -266,12 +268,13 @@ async fn autoboot(
     } else {
         boot_default_or_stay(&entries);
     }
-    Some(entries)
+    CoordinatorEvent::DiscoveryComplete(entries)
 }
 
 async fn run_boot_coordinator(
     ui: Option<&ui::Handle>,
     events: async_channel::Receiver<CoordinatorEvent>,
+    mut pending: Option<CoordinatorEvent>,
 ) -> Result<()> {
     let mut boot_entries: Vec<bootflow::BootEntry> = Vec::new();
     let mut bootable_entry_indices: Vec<usize> = Vec::new();
@@ -281,10 +284,13 @@ async fn run_boot_coordinator(
     tracing::info!("waiting for UI boot selection or fastboot exit");
 
     loop {
-        let event = events
-            .recv()
-            .await
-            .map_err(|_| "boot coordinator event channel closed".to_string())?;
+        let event = match pending.take() {
+            Some(event) => event,
+            None => events
+                .recv()
+                .await
+                .map_err(|_| "boot coordinator event channel closed".to_string())?,
+        };
         match event {
             CoordinatorEvent::UiAction(ui::Action::BootEntry(menu_index)) => {
                 let Some(entry_index) = bootable_entry_indices.get(menu_index).copied() else {
