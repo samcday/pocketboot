@@ -30,6 +30,29 @@ into it.
 | Sony Xperia M2 | [`qcom/msm8926-sony-xperia-yukon-eagle`](https://github.com/samcday/pocketboot/releases/latest/download/qcom-msm8926-sony-xperia-yukon-eagle.img) |
 | Xiaomi Mi A2 Lite (needs your own kernel tree) | `qcom/msm8953-xiaomi-daisy` |
 
+## Install
+
+Click your device's build name above to download its image. You need an unlocked
+bootloader, and flashing **replaces the current boot image**, so keep a copy of
+it.
+
+**Fastboot** (any brand except Samsung):
+
+```sh
+fastboot flash boot <image>.img
+fastboot reboot
+```
+
+**Heimdall** (Samsung): power off, hold volume-down + home + power, press
+volume-up to confirm, then:
+
+```sh
+heimdall flash --BOOT <image>.img
+```
+
+On the Galaxy A5U and Tab A, if you already run lk2nd, use the fastboot commands
+from lk2nd instead. That keeps lk2nd installed.
+
 ## Quickstart
 
 Prebuilt boot images are attached to each
