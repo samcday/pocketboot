@@ -34,6 +34,8 @@ type Result<T> = std::result::Result<T, String>;
 const SYS_BLOCK: &str = "/sys/block";
 const PROC_CMDLINE: &str = "/proc/cmdline";
 const ACM_CMDLINE_PARAM: &str = "pocketboot.acm";
+const MENU_CMDLINE_PARAM: &str = "pocketboot.menu";
+const AUTOBOOT_TIMEOUT: Duration = Duration::from_secs(15);
 const DRM_PAGE_FLIPS_CMDLINE_PARAM: &str = "pocketboot.drm_page_flips";
 const UI_ANIMATION_LAB_CMDLINE_PARAM: &str = "pocketboot.ui_animation_lab";
 const MAX_DRM_PAGE_FLIPS: u32 = 64;
@@ -97,6 +99,21 @@ async fn run() -> Result<()> {
     let drm_page_flips = drm_page_flips(&cmdline);
     let ui_animation_lab = cmdline.is_set(UI_ANIMATION_LAB_CMDLINE_PARAM);
     let charger_mode = charger_boot(&cmdline);
+
+    let (event_tx, event_rx) = async_channel::unbounded();
+    spawn_boot_discovery(event_tx.clone());
+
+    let menu_requested = charger_mode
+        || cmdline.is_set(MENU_CMDLINE_PARAM)
+        || drm_page_flips > 0
+        || ui_animation_lab;
+    if !menu_requested && let Some(entries) = autoboot(&event_rx).await {
+        // Hand the finished scan back for the boot menu to show.
+        let _ = event_tx
+            .send(CoordinatorEvent::DiscoveryComplete(entries))
+            .await;
+    }
+
     let ui = match ui::spawn(
         battery,
         system_info,
@@ -128,12 +145,10 @@ async fn run() -> Result<()> {
         tracing::info!(param = ACM_CMDLINE_PARAM, "CDC-ACM disabled");
     }
 
-    let (event_tx, event_rx) = async_channel::unbounded();
     if let Some(ui) = &ui {
         spawn_ui_action_forwarder(ui, event_tx.clone());
     }
     spawn_fastboot_joiner(fastboot_thread, event_tx.clone());
-    spawn_boot_discovery(event_tx.clone());
     drop(event_tx);
 
     run_boot_coordinator(ui.as_ref(), event_rx).await?;
@@ -209,6 +224,34 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
             .send(CoordinatorEvent::DiscoveryComplete(entries))
             .await;
     });
+}
+
+/// Boots the default entry without showing anything. Only returns if the boot
+/// menu has to take over, with the boot entries if the scan finished.
+async fn autoboot(
+    events: &async_channel::Receiver<CoordinatorEvent>,
+) -> Option<Vec<bootflow::BootEntry>> {
+    let mut menu_key = ui::MenuKey::watch();
+    let discovery = async {
+        while let Ok(event) = events.recv().await {
+            if let CoordinatorEvent::DiscoveryComplete(entries) = event {
+                return Some(entries);
+            }
+        }
+        None
+    };
+    let timeout = async {
+        async_io::Timer::after(AUTOBOOT_TIMEOUT).await;
+        tracing::warn!("boot discovery is slow; entering the boot menu");
+        None
+    };
+    let entries = futures_lite::future::or(discovery, timeout).await?;
+    if menu_key.pressed() {
+        tracing::info!("volume-down pressed; entering the boot menu");
+    } else {
+        boot_default_or_stay(&entries);
+    }
+    Some(entries)
 }
 
 async fn run_boot_coordinator(

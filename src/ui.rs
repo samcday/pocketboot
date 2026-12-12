@@ -3286,6 +3286,52 @@ impl ButtonInput {
     }
 }
 
+/// Volume-down asks for the boot menu instead of booting the default entry.
+pub(crate) struct MenuKey {
+    devices: Vec<File>,
+    pressed: bool,
+}
+
+impl MenuKey {
+    pub(crate) fn watch() -> Self {
+        let mut devices = Vec::new();
+        let mut pressed = false;
+        for entry in fs::read_dir(INPUT).into_iter().flatten().flatten() {
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(entry.path())
+            else {
+                continue;
+            };
+            let fd = file.as_raw_fd();
+            if !query_button_keys(fd).is_ok_and(|keys| keys.volume_down) {
+                continue;
+            }
+            let mut held = [0u8; KEY_BITS_BYTES];
+            pressed |= ioctl_read(fd, eviocgkey(held.len()), &mut held).is_ok()
+                && test_bit(&held, KEY_VOLUMEDOWN);
+            devices.push(file);
+        }
+        Self { devices, pressed }
+    }
+
+    /// True if volume-down was held when watching began or pressed since.
+    pub(crate) fn pressed(&mut self) -> bool {
+        let mut buffer = [0u8; mem::size_of::<InputEvent>() * 32];
+        for device in &mut self.devices {
+            while let Ok(bytes @ 1..) = device.read(&mut buffer) {
+                for chunk in buffer[..bytes].chunks_exact(mem::size_of::<InputEvent>()) {
+                    let event = unsafe { ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                    self.pressed |=
+                        event.type_ == EV_KEY && event.code == KEY_VOLUMEDOWN && event.value != 0;
+                }
+            }
+        }
+        self.pressed
+    }
+}
+
 struct ButtonDevice {
     file: File,
     path: PathBuf,
@@ -3707,6 +3753,10 @@ fn ioctl_read<T>(fd: i32, request: u64, value: &mut T) -> io::Result<()> {
 
 fn eviocgabs(abs: u16) -> u64 {
     ior(b'E', 0x40 + abs as u8, mem::size_of::<InputAbsInfo>())
+}
+
+fn eviocgkey(size: usize) -> u64 {
+    ior(b'E', 0x18, size)
 }
 
 fn eviocgbit(type_: u16, size: usize) -> u64 {
