@@ -34,6 +34,8 @@ type Result<T> = std::result::Result<T, String>;
 const SYS_BLOCK: &str = "/sys/block";
 const PROC_CMDLINE: &str = "/proc/cmdline";
 const ACM_CMDLINE_PARAM: &str = "pocketboot.acm";
+const MENU_CMDLINE_PARAM: &str = "pocketboot.menu";
+const AUTOBOOT_TIMEOUT: Duration = Duration::from_secs(15);
 const DRM_PAGE_FLIPS_CMDLINE_PARAM: &str = "pocketboot.drm_page_flips";
 const UI_ANIMATION_LAB_CMDLINE_PARAM: &str = "pocketboot.ui_animation_lab";
 const MAX_DRM_PAGE_FLIPS: u32 = 64;
@@ -97,12 +99,28 @@ async fn run() -> Result<()> {
     let drm_page_flips = drm_page_flips(&cmdline);
     let ui_animation_lab = cmdline.is_set(UI_ANIMATION_LAB_CMDLINE_PARAM);
     let charger_mode = charger_boot(&cmdline);
+
+    let (event_tx, event_rx) = async_channel::unbounded();
+    spawn_boot_discovery(event_tx.clone());
+
+    let autoboot_wanted = !charger_mode
+        && !cmdline.is_set(MENU_CMDLINE_PARAM)
+        && drm_page_flips == 0
+        && !ui_animation_lab;
+    let (splash_tx, splash_shown) = async_channel::bounded(1);
+    let screen = if charger_mode {
+        ui::Screen::Charger
+    } else if autoboot_wanted {
+        ui::Screen::Splash(splash_tx)
+    } else {
+        ui::Screen::Menu
+    };
     let ui = match ui::spawn(
         battery,
         system_info,
         drm_page_flips,
         ui_animation_lab,
-        charger_mode,
+        screen,
     ) {
         Ok(handle) => Some(handle),
         Err(err) => {
@@ -110,6 +128,13 @@ async fn run() -> Result<()> {
             None
         }
     };
+    let mut scanned = None;
+    if autoboot_wanted {
+        scanned = Some(autoboot(&event_rx, splash_shown).await);
+        if let Some(ui) = &ui {
+            ui.show_menu();
+        }
+    }
     let gadget = gadget::Gadget::new(serialno.clone());
     let acm = cmdline.is_set(ACM_CMDLINE_PARAM);
     let fastboot_thread = gadget
@@ -128,15 +153,13 @@ async fn run() -> Result<()> {
         tracing::info!(param = ACM_CMDLINE_PARAM, "CDC-ACM disabled");
     }
 
-    let (event_tx, event_rx) = async_channel::unbounded();
     if let Some(ui) = &ui {
         spawn_ui_action_forwarder(ui, event_tx.clone());
     }
     spawn_fastboot_joiner(fastboot_thread, event_tx.clone());
-    spawn_boot_discovery(event_tx.clone());
     drop(event_tx);
 
-    run_boot_coordinator(ui.as_ref(), event_rx).await?;
+    run_boot_coordinator(ui.as_ref(), event_rx, scanned).await?;
     Ok(())
 }
 
@@ -211,9 +234,47 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
     });
 }
 
+/// Boots the default entry while the splash is up. Only returns if the boot
+/// menu has to take over, with how far the scan got.
+async fn autoboot(
+    events: &async_channel::Receiver<CoordinatorEvent>,
+    splash_shown: async_channel::Receiver<()>,
+) -> CoordinatorEvent {
+    let mut menu_key = ui::MenuKey::watch();
+    let mut found = Vec::new();
+    let discovery = async {
+        while let Ok(event) = events.recv().await {
+            match event {
+                CoordinatorEvent::DiscoveryUpdate(entries) => found = entries,
+                CoordinatorEvent::DiscoveryComplete(entries) => return Some(entries),
+                _ => {}
+            }
+        }
+        None
+    };
+    let timeout = async {
+        async_io::Timer::after(AUTOBOOT_TIMEOUT).await;
+        tracing::warn!("boot discovery is slow; entering the boot menu");
+        None
+    };
+    let finished = futures_lite::future::or(discovery, timeout).await;
+    let Some(entries) = finished else {
+        return CoordinatorEvent::DiscoveryUpdate(found);
+    };
+    // Fails at once if there is no display to show it on.
+    let _ = splash_shown.recv().await;
+    if menu_key.pressed() {
+        tracing::info!("volume-down pressed; entering the boot menu");
+    } else {
+        boot_default_or_stay(&entries);
+    }
+    CoordinatorEvent::DiscoveryComplete(entries)
+}
+
 async fn run_boot_coordinator(
     ui: Option<&ui::Handle>,
     events: async_channel::Receiver<CoordinatorEvent>,
+    mut pending: Option<CoordinatorEvent>,
 ) -> Result<()> {
     let mut boot_entries: Vec<bootflow::BootEntry> = Vec::new();
     let mut bootable_entry_indices: Vec<usize> = Vec::new();
@@ -223,10 +284,13 @@ async fn run_boot_coordinator(
     tracing::info!("waiting for UI boot selection or fastboot exit");
 
     loop {
-        let event = events
-            .recv()
-            .await
-            .map_err(|_| "boot coordinator event channel closed".to_string())?;
+        let event = match pending.take() {
+            Some(event) => event,
+            None => events
+                .recv()
+                .await
+                .map_err(|_| "boot coordinator event channel closed".to_string())?,
+        };
         match event {
             CoordinatorEvent::UiAction(ui::Action::BootEntry(menu_index)) => {
                 let Some(entry_index) = bootable_entry_indices.get(menu_index).copied() else {

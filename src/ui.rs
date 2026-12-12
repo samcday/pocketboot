@@ -77,6 +77,15 @@ pub(crate) struct BootMenuEntryInfo {
     pub(crate) badge: String,
 }
 
+/// What the UI shows first.
+#[derive(Debug)]
+pub(crate) enum Screen {
+    Menu,
+    Charger,
+    /// Just the logo, until `Handle::show_menu`. Signals once it is on screen.
+    Splash(async_channel::Sender<()>),
+}
+
 #[derive(Debug)]
 pub(crate) enum Action {
     BootEntry(usize),
@@ -103,12 +112,19 @@ impl Handle {
         }
     }
 
+    pub(crate) fn show_menu(&self) {
+        if self.commands.try_send(Command::ShowMenu).is_err() {
+            tracing::debug!("UI command channel disconnected");
+        }
+    }
+
     pub(crate) fn action_receiver(&self) -> async_channel::Receiver<Action> {
         self.actions.clone()
     }
 }
 
 enum Command {
+    ShowMenu,
     SetBootEntries {
         entries: Vec<BootMenuEntryInfo>,
         scan_complete: bool,
@@ -120,7 +136,7 @@ pub(crate) fn spawn(
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
-    charger_mode: bool,
+    screen: Screen,
 ) -> io::Result<Handle> {
     let (command_tx, command_rx) = async_channel::unbounded();
     let (action_tx, action_rx) = async_channel::unbounded();
@@ -132,7 +148,7 @@ pub(crate) fn spawn(
                 system_info,
                 drm_page_flips,
                 ui_animation_lab,
-                charger_mode,
+                screen,
                 command_rx,
                 action_tx,
             ) {
@@ -152,7 +168,7 @@ fn run(
     system_info: SystemInfo,
     drm_page_flips: u32,
     ui_animation_lab: bool,
-    charger_mode: bool,
+    screen: Screen,
     commands: async_channel::Receiver<Command>,
     actions: async_channel::Sender<Action>,
 ) -> Result<(), String> {
@@ -187,8 +203,9 @@ fn run(
     main_window.set_device_detail(system_info.device_detail.into());
     main_window.set_serialno(system_info.serialno.into());
     // Don't draw the charging screen over the menu in the animation lab.
-    let charger_mode = charger_mode && !ui_animation_lab;
+    let charger_mode = matches!(screen, Screen::Charger) && !ui_animation_lab;
     main_window.set_charger_mode(charger_mode);
+    main_window.set_splash_mode(matches!(screen, Screen::Splash(_)));
     let charger_actions = actions.clone();
     main_window.on_power_action(move |action| {
         if ui_animation_lab {
@@ -265,6 +282,9 @@ fn run(
             charger.poll(&main_window, &mut kms_display)?;
 
             for report in touch.poll(kms_display.width, kms_display.height) {
+                if main_window.get_splash_mode() {
+                    continue;
+                }
                 if charger.active {
                     if matches!(report.kind, TouchKind::Down) {
                         charger.wake(&window);
@@ -297,6 +317,9 @@ fn run(
             }
 
             for event in buttons.poll() {
+                if main_window.get_splash_mode() {
+                    continue;
+                }
                 if charger.active {
                     charger.handle_button(event, &main_window, &window, &charger_actions);
                     continue;
@@ -337,6 +360,9 @@ fn run(
         }
         if redrawn && !first_frame_logged {
             first_frame_logged = true;
+            if let Screen::Splash(shown) = &screen {
+                let _ = shown.try_send(());
+            }
             tracing::debug!(
                 frame = kms_display.submitted_frames,
                 since_ui_start_us = duration_us(ui_start.elapsed()),
@@ -881,6 +907,7 @@ impl UiCommands {
 
 fn apply_command(window: &MainWindow, command: Command) {
     match command {
+        Command::ShowMenu => window.set_splash_mode(false),
         Command::SetBootEntries {
             entries,
             scan_complete,
@@ -3286,6 +3313,52 @@ impl ButtonInput {
     }
 }
 
+/// Volume-down asks for the boot menu instead of booting the default entry.
+pub(crate) struct MenuKey {
+    devices: Vec<File>,
+    pressed: bool,
+}
+
+impl MenuKey {
+    pub(crate) fn watch() -> Self {
+        let mut devices = Vec::new();
+        let mut pressed = false;
+        for entry in fs::read_dir(INPUT).into_iter().flatten().flatten() {
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(entry.path())
+            else {
+                continue;
+            };
+            let fd = file.as_raw_fd();
+            if !query_button_keys(fd).is_ok_and(|keys| keys.volume_down) {
+                continue;
+            }
+            let mut held = [0u8; KEY_BITS_BYTES];
+            pressed |= ioctl_read(fd, eviocgkey(held.len()), &mut held).is_ok()
+                && test_bit(&held, KEY_VOLUMEDOWN);
+            devices.push(file);
+        }
+        Self { devices, pressed }
+    }
+
+    /// True if volume-down was held when watching began or pressed since.
+    pub(crate) fn pressed(&mut self) -> bool {
+        let mut buffer = [0u8; mem::size_of::<InputEvent>() * 32];
+        for device in &mut self.devices {
+            while let Ok(bytes @ 1..) = device.read(&mut buffer) {
+                for chunk in buffer[..bytes].chunks_exact(mem::size_of::<InputEvent>()) {
+                    let event = unsafe { ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                    self.pressed |=
+                        event.type_ == EV_KEY && event.code == KEY_VOLUMEDOWN && event.value != 0;
+                }
+            }
+        }
+        self.pressed
+    }
+}
+
 struct ButtonDevice {
     file: File,
     path: PathBuf,
@@ -3707,6 +3780,10 @@ fn ioctl_read<T>(fd: i32, request: u64, value: &mut T) -> io::Result<()> {
 
 fn eviocgabs(abs: u16) -> u64 {
     ior(b'E', 0x40 + abs as u8, mem::size_of::<InputAbsInfo>())
+}
+
+fn eviocgkey(size: usize) -> u64 {
+    ior(b'E', 0x18, size)
 }
 
 fn eviocgbit(type_: u16, size: usize) -> u64 {
