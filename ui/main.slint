@@ -253,57 +253,67 @@ export component MainWindow inherits Window {
         y: 32px;
         background: #00000000;
 
-        Text {
-            width: 128px;
-            height: parent.height;
-            text: root.battery-percent + "%";
-            color: #f8fafc;
-            font-size: 42px;
-            font-weight: 400;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
+        // The percentage takes its natural width and grows leftwards, so the
+        // "%" and the gap to the icon stay intact whatever the font metrics.
+        HorizontalLayout {
+            alignment: end;
+            spacing: 14px;
+            padding-right: 10px;
 
-        icon := Rectangle {
-            width: 84px;
-            height: 38px;
-            x: 146px;
-            y: (parent.height - self.height) / 2;
-            background: #00000000;
-            border-color: #f8fafc;
-            border-width: 4px;
-            border-radius: 7px;
+            Text {
+                text: root.battery-percent + "%";
+                color: #f8fafc;
+                font-size: 42px;
+                font-weight: 400;
+                vertical-alignment: center;
+            }
 
             Rectangle {
-                x: 5px;
-                y: 5px;
-                width: (parent.width - 10px) * root.battery-percent / 100;
-                height: parent.height - 10px;
-                background: (root.battery-status == BatteryStatus.Charging || root.battery-status == BatteryStatus.Full) ? #22c55e : #f8fafc;
-                border-radius: 3px;
+                width: 94px;
+                background: #00000000;
+
+                icon := Rectangle {
+                    width: 84px;
+                    height: 38px;
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    background: #00000000;
+                    border-color: #f8fafc;
+                    border-width: 4px;
+                    border-radius: 7px;
+
+                    Rectangle {
+                        x: 5px;
+                        y: 5px;
+                        width: (parent.width - 10px) * root.battery-percent / 100;
+                        height: parent.height - 10px;
+                        background: (root.battery-status == BatteryStatus.Charging || root.battery-status == BatteryStatus.Full) ? #22c55e : #f8fafc;
+                        border-radius: 3px;
+                    }
+                }
+
+                Rectangle {
+                    width: 8px;
+                    height: 18px;
+                    x: icon.x + icon.width + 2px;
+                    y: icon.y + (icon.height - self.height) / 2;
+                    background: #f8fafc;
+                    border-radius: 2px;
+                }
+
+                Text {
+                    visible: root.battery-status == BatteryStatus.Charging;
+                    width: icon.width;
+                    height: icon.height;
+                    x: icon.x;
+                    y: icon.y - 1px;
+                    text: "+";
+                    color: #080b12;
+                    font-size: 32px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
-        }
-
-        Rectangle {
-            width: 8px;
-            height: 18px;
-            x: icon.x + icon.width + 2px;
-            y: icon.y + (icon.height - self.height) / 2;
-            background: #f8fafc;
-            border-radius: 2px;
-        }
-
-        Text {
-            visible: root.battery-status == BatteryStatus.Charging;
-            width: icon.width;
-            height: icon.height;
-            x: icon.x;
-            y: icon.y - 1px;
-            text: "+";
-            color: #080b12;
-            font-size: 32px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
     }
 
