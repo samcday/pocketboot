@@ -226,12 +226,14 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
     });
 }
 
-/// Boots the default entry without showing anything. Only returns if the boot
+/// Boots the default entry behind a black screen. Only returns if the boot
 /// menu has to take over, with the boot entries if the scan finished.
 async fn autoboot(
     events: &async_channel::Receiver<CoordinatorEvent>,
 ) -> Option<Vec<bootflow::BootEntry>> {
     let mut menu_key = ui::MenuKey::watch();
+    let _display = ui::blank_display()
+        .inspect_err(|err| tracing::warn!(error = %err, "failed to blank the display"));
     let discovery = async {
         while let Ok(event) = events.recv().await {
             if let CoordinatorEvent::DiscoveryComplete(entries) = event {

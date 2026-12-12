@@ -147,6 +147,15 @@ pub(crate) fn spawn(
     })
 }
 
+/// Replaces what the bootloader left on screen with a black frame. The display
+/// stays ours while the returned handle lives, so kexec turns it off cleanly.
+pub(crate) fn blank_display() -> Result<impl Sized, String> {
+    let mut display = KmsDisplay::wait_open(UI_START_TIMEOUT)?;
+    // New dumb buffers are zeroed.
+    display.present(0)?;
+    Ok(display)
+}
+
 fn run(
     battery: Option<battery::Updates>,
     system_info: SystemInfo,
