@@ -32,7 +32,8 @@ into it.
 
 ## Quickstart
 
-There will be prebuilt binaries available.
+Prebuilt boot images are attached to each
+[release](https://github.com/samcday/pocketboot/releases).
 
 To build yourself:
 
