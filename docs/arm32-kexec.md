@@ -1,108 +1,90 @@
-# ARM32 kexec bring-up
+# ARM32 kexec
 
-Initial ARMv7 handoff is implemented and tested with two-kernel QEMU boots.
-No phone handoff is claimed. Expressltexx and Expressatt use different kernel
-trees and remain independent device PRs.
+pocketboot can kexec from one 32-bit ARM kernel into another. This is tested in
+QEMU and on the Samsung Galaxy S4 (jflte), which boots postmarketOS this way.
 
-## Supported first-pass contract
+## Requirements
 
-- Little-endian ARMv7 Linux DT boot through legacy `kexec_load`.
-- A RAM-loaded `zImage` with the modern six-word kernel-size extension,
-  `TEXT_OFFSET=0x8000`, and a 64 KiB decompressor heap. Raw `Image`/`Image.gz`
-  and older size-less zImages are rejected rather than guessed. The existing
-  payload-preparation path accepts ARM EFI-stub (MZ/PE32) zImages and can
-  unwrap a gzip-wrapped **zImage**.
-- A destination kernel built for the same platform, using the normal Linux
-  DT-aware `AUTO_ZRELADDR` decompressor or a fixed `ZRELADDR` matching the
-  lowest RAM bank plus `0x8000`. For a RAM base not aligned to 128 MiB,
-  automatic placement requires the DT-aware decompressor introduced in
-  Linux v5.12 (or a verified backport). The six-word tag does **not** prove
-  that capability: it is a destination-build contract, not a runtime check.
-  The DT and `/proc/iomem` must agree on the lowest RAM bank, aligned to
-  2 MiB. Crash-kernel usable-memory overrides and nested/disabled memory
-  banks are not supported.
-- All submitted segments and the decompressor workspace fit in the first
-  128 MiB PC-derived boot window. Keeping initrd/DTB there is a deliberately
-  conservative first-pass limit, not a general Linux ABI requirement:
-  `/proc/iomem` alone cannot establish another kernel's lowmem boundary.
-- The supported decompressor has at most 64 KiB between `_edata` and `_end`
-  and a 4 KiB stack. **These bounds are not encoded in the six-word tag.**
-  Validate a new destination build with:
+### pocketboot's own kernel
+
+It must be built with `CONFIG_SMP=n`. Qualcomm's ARM32 code can't power CPU
+cores off, so the other cores must not be started before the kexec. The kernel
+you boot into can use all of them.
+
+APQ8064 is already set up this way. MSM8926 and MSM8930 still build with SMP, so
+they aren't ready.
+
+### The kernel you boot into
+
+- Little-endian ARMv7 Linux that boots with a device tree.
+- A `zImage` recent enough to record its own size. It can be gzip-compressed or
+  an EFI-stub zImage. `Image`, `Image.gz` and older zImages are rejected.
+- `TEXT_OFFSET` of `0x8000` and a 64 KiB decompressor heap.
+- Either `AUTO_ZRELADDR`, or a fixed `ZRELADDR` at the start of RAM plus
+  `0x8000`. If RAM doesn't start on a 128 MiB boundary, `AUTO_ZRELADDR` needs
+  Linux 5.12 or newer (or a backport), which reads the address from the device
+  tree. The loader can't check this.
+- The device tree and `/proc/iomem` must agree on where RAM starts, and that
+  address must be a multiple of 2 MiB. Crash kernel memory overrides and nested
+  or disabled memory nodes aren't supported.
+- A decompressor with at most 64 KiB of BSS and a 4 KiB stack. The zImage
+  doesn't record these, so check a new kernel with:
 
   ```sh
   python3 tools/arm32-kexec/check-decompressor.py \
       /path/to/kernel-build/arch/arm/boot/compressed/vmlinux
   ```
 
-The checked phone and QEMU gzip decompressors satisfy these BSS/stack bounds.
-Do not infer support for arbitrary compression configurations from a valid zImage magic.
-Broader support needs additional producer metadata or a separately validated
-decompressor contract, not another guessed load address.
+  The gzip kernels checked so far pass. Other compression settings may not.
 
-## Handoff and memory ownership
+The kernel, the room it needs to decompress, the initrd and the device tree must
+all fit in the first 128 MiB of RAM. Linux doesn't require this. It's a cautious
+limit, because `/proc/iomem` doesn't say how much memory the next kernel can
+reach early on.
 
-Linux's ARM kexec implementation relocates the submitted segments, shuts
-down caches/MMU, and supplies `r0=0`, `r1=machine_arch_type`, and `r2=DTB`.
-The syscall entry is the zImage itself. There is **no extra userspace ARM32
-purgatory/trampoline** and no integrity-checking purgatory claim.
+## What the loader does
 
-The loader:
+1. Checks the zImage header and sizes.
+2. Picks a device tree: the one you pass, or else the one appended to the
+   zImage, or else the running one. Several appended trees are an error unless
+   you pass one. The appended tree is cut off the image so it can't override the
+   chosen one.
+3. Reserves room for the kernel to decompress: its BSS, and the decompressor
+   with its heap and stack after it moves itself. This area is zeroed so that
+   stale RAM can't look like a device tree.
+4. Copies the running kernel's memory map into the device tree, plus the
+   firmware serial number if the tree has none.
+   - Firmware's reserved regions are kept, except those the tree already marks
+     `no-map`: listing them twice breaks `no-map` on older kernels.
+   - Reserved entries already in the tree are kept as they are.
+   - A tree whose root `#address-cells` or `#size-cells` differ from the running
+     one's is rejected.
+5. Sets the command line and the initrd addresses (always 64-bit, as Linux's own
+   kexec writes them). Old initrd addresses are removed if there's no initrd.
+6. Puts each segment on a page boundary, outside reserved memory. The device
+   tree can be at most 2 MiB, is aligned to 1 MiB and goes last, because the
+   kernel uses the last segment that looks like a device tree.
 
-1. Validates the image's declared length and bounded size-extension table.
-2. Selects an explicit DTB first, otherwise a single validated appended
-   DTB, otherwise the live DTB. Multiple appended trees are rejected unless
-   an explicit DTB resolves the choice. It removes the appended blob from
-   the kernel segment so `ARM_APPENDED_DTB` cannot override the patched `r2`.
-3. Protects destination kernel BSS and the entire relocated decompressor,
-   heap, stack, and alignment area. Relocation-code headroom is bounded by
-   another full zImage length; decompressor BSS uses the validated limit
-   above. The kernel segment's file data is borrowed, while its larger
-   `memsz` asks Linux to zero-fill the workspace. Both original and relocated
-   appended-DTB probes therefore see zero, not stale RAM containing FDT magic.
-4. Grafts live memory into an explicit or appended DTB, preserving the live
-   firmware serial when the destination omits it. It retains live firmware
-   reservations in the header reserve map except where enabled destination
-   `no-map` nodes already protect the region. Duplicating those regions in
-   the header can defeat `no-map` on older kernels. Supplied header entries
-   remain authoritative. Mismatched DT root cell widths are rejected.
-5. Replaces `/chosen/bootargs` and initrd bounds. Initrd addresses are
-   big-endian 64-bit values, independent of root address-cell width, matching
-   Linux's kexec FDT writer. Old bounds are removed when no initrd is supplied.
-6. Places non-overlapping page-aligned segments outside all known reserved
-   ranges. The DTB is additionally 1 MiB-aligned and at most 2 MiB, fitting
-   the ARM kernel's two early section mappings. It is last because the
-   kernel selects the last segment beginning with FDT magic for `r2`.
+`/proc/iomem` doesn't list every reservation, so the loader never reuses memory
+it isn't sure about, such as an old initrd's. If space runs out, it refuses to
+load instead of overwriting something.
 
-`/proc/iomem` is not a complete record of memblock reservations. The loader
-does not reclaim ambiguous live reserve-map entries, including reservations
-that might belong to an old initrd. This can conservatively reject a tight
-boot window rather than overwrite memory whose ownership is unknown.
+Linux then shuts down the caches and MMU and jumps straight into the zImage with
+the device tree address in `r2`. pocketboot adds no trampoline of its own, and
+nothing checks the segments' integrity on the way.
 
-Qualcomm's current ARM32 SMP operations lack `cpu_kill`; the initial loader
-kernels must therefore use `CONFIG_SMP=n`. The Expressltexx and Expressatt
-device PRs supply that configuration; this base PR does not claim that every
-existing ARM32 device configuration is ready. In particular, msm8926 still
-needs that bring-up work. Supporting SMP in the destination OS does not
-remove the first-kernel constraint.
-
-## Reproduce validation
+## Testing
 
 ```sh
 cargo test --locked --manifest-path tools/arm32-kexec/Cargo.toml
 bash tools/arm32-kexec/run.sh /path/to/linux LLVM=-19
 ```
 
-See [the smoke harness](../tools/arm32-kexec/README.md) for dependencies and
-separate container-build/host-QEMU modes. Live fallback, explicit-DTB and
-appended-DTB cases exercise production EFI payload preparation and require
-a new kernel, new command line, destination-only initrd sentinel, corrected
-RAM map, and the selected DTB's marker. The explicit case must override the
-appended tree rather than silently select it; the appended case also
-gzip-wraps the complete payload to exercise decompression and memfd creation.
-Serial evidence and build identities are attached to the implementation
-commit in `refs/notes/evidence`, not copied into this guide.
+The second command boots one kernel into another in QEMU three times: with the
+running device tree, with one passed explicitly and with an appended one. See
+[its README](../tools/arm32-kexec/README.md) for what you need to run it.
 
-Emulator success does not validate Krait cache/coherency, secondary CPUs,
-Qualcomm display/USB shutdown, or the physical boot chain. Begin hardware
-testing with UART, a recovery path, and a known matching destination zImage;
-do not replace a working bootloader just because the emulator passed.
+QEMU doesn't test caches, secondary CPUs, Qualcomm display and USB shutdown, or
+the real boot chain. On a new phone, start with a serial console, a way to
+recover and a kernel you know works. Don't replace a working bootloader just
+because QEMU passed.
