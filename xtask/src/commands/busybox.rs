@@ -381,7 +381,8 @@ fn download_cache() -> Result<cached_path::CacheBuilder> {
     let root = dirs::cache_dir().ok_or("cannot locate download cache")?;
     Ok(cached_path::Cache::builder()
         .dir(root.join("pocketboot/downloads"))
-        .connect_timeout(Duration::from_secs(10)))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60)))
 }
 
 fn build_download_cache(builder: cached_path::CacheBuilder) -> Result<cached_path::Cache> {
