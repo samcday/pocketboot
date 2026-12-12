@@ -7,6 +7,7 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,13 +20,22 @@ use super::{
     prepend_compiler_cache_wrappers, run_command, target_dir, workspace_root,
 };
 
-pub(super) const BUSYBOX_VERSION: &str = "1.38.0";
 const BUSYBOX_RECIPE_VERSION: u32 = 5;
 const BUSYBOX_EDITING_MAX_LEN: u32 = 4096;
-const BUSYBOX_ARCHIVE_SHA256: &str =
-    "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2";
-const BUSYBOX_SOURCE_URL: &str = "https://busybox.net/downloads/busybox-1.38.0.tar.bz2";
-const BUSYBOX_MIRROR_URL: &str = "https://sources.buildroot.net/busybox/busybox-1.38.0.tar.bz2";
+const BUSYBOX_DOWNLOADS_URL: &str = "https://busybox.net/downloads/";
+const BUSYBOX_MIRROR_URL: &str = "https://sources.buildroot.net/busybox/";
+
+#[derive(Debug)]
+struct BusyBoxRelease {
+    version: String,
+    sha256: String,
+}
+
+impl BusyBoxRelease {
+    fn archive_name(&self) -> String {
+        format!("busybox-{}.tar.bz2", self.version)
+    }
+}
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct BusyBoxArgs {
@@ -76,16 +86,16 @@ struct StampOutput {
 }
 
 impl BusyBoxPaths {
-    fn new(target_dir: &Path, target: &str, features: &FeatureSet) -> Self {
+    fn new(target_dir: &Path, version: &str, target: &str, features: &FeatureSet) -> Self {
         let root = target_dir.join("busybox");
         let variant = feature_variant(features);
         let cache_name = format!("{target}-{variant}");
-        let install = root.join(format!("install-{cache_name}"));
+        let install = root.join(format!("install-{version}-{cache_name}"));
 
         Self {
             source_parent: root.join("src"),
-            source: root.join("src").join(format!("busybox-{BUSYBOX_VERSION}")),
-            build: root.join(format!("build-{cache_name}")),
+            source: root.join("src").join(format!("busybox-{version}")),
+            build: root.join(format!("build-{version}-{cache_name}")),
             installed_binary: install.join("bin/busybox"),
             install,
             stamp: root.join("stamps").join(format!("{cache_name}.toml")),
@@ -118,8 +128,9 @@ pub(super) fn build(
     target: &str,
     features: &FeatureSet,
 ) -> Result<BusyBoxInstall> {
-    let paths = BusyBoxPaths::new(target_dir, target, features);
-    let input = stamp_input(target, features);
+    let release = latest_busybox_release()?;
+    let paths = BusyBoxPaths::new(target_dir, &release.version, target, features);
+    let input = stamp_input(&release, target, features);
 
     if cache_hit(&paths, &input)? {
         return Ok(BusyBoxInstall {
@@ -128,7 +139,7 @@ pub(super) fn build(
         });
     }
 
-    let archive = open_busybox_archive()?;
+    let archive = open_busybox_archive(&release)?;
     ensure_busybox_source(archive, &paths.source_parent, &paths.source)?;
 
     fs::create_dir_all(&paths.build)
@@ -219,12 +230,12 @@ fn write_stamp(path: &Path, input: &StampInput, install: &Path, binary: &Path) -
     fs::write(path, contents).map_err(|err| format!("write {}: {err}", path.display()))
 }
 
-fn stamp_input(target: &str, features: &FeatureSet) -> StampInput {
+fn stamp_input(release: &BusyBoxRelease, target: &str, features: &FeatureSet) -> StampInput {
     StampInput {
         recipe_version: BUSYBOX_RECIPE_VERSION,
-        busybox_version: BUSYBOX_VERSION.to_string(),
-        archive_sha256: BUSYBOX_ARCHIVE_SHA256.to_string(),
-        source_url: BUSYBOX_SOURCE_URL.to_string(),
+        busybox_version: release.version.clone(),
+        archive_sha256: release.sha256.clone(),
+        source_url: format!("{BUSYBOX_DOWNLOADS_URL}{}", release.archive_name()),
         target: target.to_string(),
         features: feature_values(features),
         env: stamp_env(),
@@ -362,17 +373,81 @@ fn update_hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn open_busybox_archive() -> Result<File> {
+fn download_cache() -> Result<cached_path::CacheBuilder> {
     let root = dirs::cache_dir().ok_or("cannot locate download cache")?;
-    let cache = cached_path::Cache::builder()
+    Ok(cached_path::Cache::builder()
         .dir(root.join("pocketboot/downloads"))
-        // The checksum pins immutable content: cache hits must not make HTTP requests.
-        .freshness_lifetime(u64::MAX)
+        .connect_timeout(Duration::from_secs(10)))
+}
+
+fn build_download_cache(builder: cached_path::CacheBuilder) -> Result<cached_path::Cache> {
+    builder
         .build()
-        .map_err(|err| format!("create BusyBox download cache: {err}"))?;
-    open_verified_archive(&cache, BUSYBOX_SOURCE_URL, BUSYBOX_ARCHIVE_SHA256).or_else(|err| {
+        .map_err(|err| format!("create BusyBox download cache: {err}"))
+}
+
+/// Cache for files that never change once published.
+fn release_cache() -> Result<cached_path::Cache> {
+    build_download_cache(download_cache()?.freshness_lifetime(u64::MAX))
+}
+
+fn fetch_release_listing() -> Result<PathBuf> {
+    let url = BUSYBOX_DOWNLOADS_URL;
+    build_download_cache(download_cache()?)?
+        .cached_path_with_options(url, &cached_path::Options::default().force())
+        .or_else(|err| {
+            eprintln!("fetch {url}: {err}, using the last fetched release list");
+            build_download_cache(download_cache()?.offline(true))?
+                .cached_path(url)
+                .map_err(|err| format!("fetch {url}: {err}"))
+        })
+}
+
+fn latest_listed_version(listing: &str) -> Option<&str> {
+    listing
+        .split("href=\"busybox-")
+        .filter_map(|link| link.split_once(".tar.bz2\""))
+        .filter_map(|(version, _)| {
+            let numbers: Option<Vec<u32>> =
+                version.split('.').map(|part| part.parse().ok()).collect();
+            Some((numbers?, version))
+        })
+        .max()
+        .map(|(_, version)| version)
+}
+
+fn latest_busybox_release() -> Result<BusyBoxRelease> {
+    let path = fetch_release_listing()?;
+    let listing =
+        fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let version = latest_listed_version(&listing)
+        .ok_or_else(|| format!("no BusyBox release listed at {BUSYBOX_DOWNLOADS_URL}"))?
+        .to_string();
+
+    let url = format!("{BUSYBOX_DOWNLOADS_URL}busybox-{version}.tar.bz2.sha256");
+    let path = release_cache()?
+        .cached_path(&url)
+        .map_err(|err| format!("fetch {url}: {err}"))?;
+    let checksums =
+        fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let sha256 = checksums
+        .split_whitespace()
+        .next()
+        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("no SHA-256 in {url}"))?
+        .to_string();
+
+    Ok(BusyBoxRelease { version, sha256 })
+}
+
+fn open_busybox_archive(release: &BusyBoxRelease) -> Result<File> {
+    let cache = release_cache()?;
+    let name = release.archive_name();
+    let url = format!("{BUSYBOX_DOWNLOADS_URL}{name}");
+    open_verified_archive(&cache, &url, &release.sha256).or_else(|err| {
         eprintln!("{err}, trying the mirror");
-        open_verified_archive(&cache, BUSYBOX_MIRROR_URL, BUSYBOX_ARCHIVE_SHA256)
+        let url = format!("{BUSYBOX_MIRROR_URL}{name}");
+        open_verified_archive(&cache, &url, &release.sha256)
     })
 }
 
@@ -986,6 +1061,16 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn latest_listed_version_compares_numbers_and_ignores_other_files() {
+        let listing = r#"<a href="busybox-1.9.2.tar.bz2">
+            <a href="busybox-1.38.0.tar.bz2">
+            <a href="busybox-1.39.0.tar.bz2.sig">
+            <a href="busybox-fixes/">"#;
+        assert_eq!(latest_listed_version(listing), Some("1.38.0"));
+        assert_eq!(latest_listed_version("<html></html>"), None);
     }
 
     #[test]

@@ -244,7 +244,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/pocketboot/downloads
-          key: ${{ runner.os }}-downloads-${{ hashFiles('xtask/src/commands/busybox.rs') }}
+          key: ${{ runner.os }}-downloads-${{ github.run_id }}
           restore-keys: ${{ runner.os }}-downloads-
 
       - name: Set ccache environment
