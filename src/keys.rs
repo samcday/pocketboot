@@ -12,18 +12,18 @@ pub(crate) const KEY_BITS_BYTES: usize = KEY_HOMEPAGE as usize / 8 + 1;
 /// Named after what it does in the menu, as several keys can do the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Button {
-    Up,
-    Down,
+    Previous,
+    Next,
     Power,
 }
 
 impl Button {
-    pub(crate) const ALL: [Self; 3] = [Self::Up, Self::Down, Self::Power];
+    pub(crate) const ALL: [Self; 3] = [Self::Previous, Self::Next, Self::Power];
 
     pub(crate) fn keys(self) -> &'static [u16] {
         match self {
-            Self::Up => &[KEY_VOLUMEUP],
-            Self::Down => &[KEY_VOLUMEDOWN, KEY_HOME, KEY_HOMEPAGE],
+            Self::Previous => &[KEY_VOLUMEUP],
+            Self::Next => &[KEY_VOLUMEDOWN, KEY_HOME, KEY_HOMEPAGE],
             Self::Power => &[KEY_POWER],
         }
     }

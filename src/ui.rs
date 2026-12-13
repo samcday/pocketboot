@@ -3317,7 +3317,8 @@ impl ButtonInput {
     }
 }
 
-/// Volume-down or home asks for the boot menu instead of booting the default entry.
+/// The next keys (volume-down, home) ask for the boot menu instead of booting the
+/// default entry.
 pub(crate) struct MenuKey {
     devices: Vec<File>,
     pressed: bool,
@@ -3336,12 +3337,12 @@ impl MenuKey {
                 continue;
             };
             let fd = file.as_raw_fd();
-            if !query_key_bits(fd).is_ok_and(|keys| has_button(&keys, Button::Down)) {
+            if !query_key_bits(fd).is_ok_and(|keys| has_button(&keys, Button::Next)) {
                 continue;
             }
             let mut held = [0u8; KEY_BITS_BYTES];
             pressed |= ioctl_read(fd, eviocgkey(held.len()), &mut held).is_ok()
-                && has_button(&held, Button::Down);
+                && has_button(&held, Button::Next);
             devices.push(file);
         }
         Self { devices, pressed }
@@ -3355,7 +3356,7 @@ impl MenuKey {
                 for chunk in buffer[..bytes].chunks_exact(mem::size_of::<InputEvent>()) {
                     let event = unsafe { ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
                     self.pressed |= event.type_ == EV_KEY
-                        && Button::from_key(event.code) == Some(Button::Down)
+                        && Button::from_key(event.code) == Some(Button::Next)
                         && event.value != 0;
                 }
             }
@@ -3434,8 +3435,8 @@ impl ButtonState {
 
         let pressed_or_repeated = matches!(event.value, 1 | 2);
         match Button::from_key(event.code) {
-            Some(Button::Up) if pressed_or_repeated => events.push(ButtonEvent::Previous),
-            Some(Button::Down) if pressed_or_repeated => events.push(ButtonEvent::Next),
+            Some(Button::Previous) if pressed_or_repeated => events.push(ButtonEvent::Previous),
+            Some(Button::Next) if pressed_or_repeated => events.push(ButtonEvent::Next),
             Some(Button::Power) => self.handle_power(event.value, events),
             _ => {}
         }
@@ -3882,7 +3883,7 @@ mod button_tests {
         let mut state = ButtonState::default();
         let mut events = Vec::new();
 
-        for &key in Button::Down.keys() {
+        for &key in Button::Next.keys() {
             state.handle(event(EV_KEY, key, 1), &mut events);
         }
 
