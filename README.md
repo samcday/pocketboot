@@ -6,8 +6,8 @@ pocketboot builds a small Linux kernel plus Rust `/init` that fits in an
 Android boot image, brings up enough hardware to find a real OS, then kexecs
 into it.
 
-It boots the default entry on its own. Hold or press volume-down while it starts
-to get the boot menu.
+It boots the default entry on its own. Hold or press volume-down, or the home
+button if there is one, while it starts to get the boot menu.
 
 ## Screenshots
 
