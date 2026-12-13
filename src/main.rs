@@ -16,6 +16,7 @@ mod fastboot;
 mod gadget;
 mod getty;
 mod kexec;
+mod keys;
 mod kmsg;
 #[path = "kmsg-forwarder.rs"]
 mod kmsg_forwarder;

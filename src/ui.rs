@@ -32,7 +32,11 @@ use slint::platform::{
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
 
-use crate::{battery, power};
+use crate::{
+    battery,
+    keys::{Button, KEY_BITS_BYTES},
+    power,
+};
 
 slint::include_modules!();
 
@@ -3332,12 +3336,12 @@ impl MenuKey {
                 continue;
             };
             let fd = file.as_raw_fd();
-            if !query_button_keys(fd).is_ok_and(|keys| keys.volume_down) {
+            if !query_key_bits(fd).is_ok_and(|keys| has_button(&keys, Button::VolumeDown)) {
                 continue;
             }
             let mut held = [0u8; KEY_BITS_BYTES];
             pressed |= ioctl_read(fd, eviocgkey(held.len()), &mut held).is_ok()
-                && test_bit(&held, KEY_VOLUMEDOWN);
+                && has_button(&held, Button::VolumeDown);
             devices.push(file);
         }
         Self { devices, pressed }
@@ -3350,8 +3354,9 @@ impl MenuKey {
             while let Ok(bytes @ 1..) = device.read(&mut buffer) {
                 for chunk in buffer[..bytes].chunks_exact(mem::size_of::<InputEvent>()) {
                     let event = unsafe { ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
-                    self.pressed |=
-                        event.type_ == EV_KEY && event.code == KEY_VOLUMEDOWN && event.value != 0;
+                    self.pressed |= event.type_ == EV_KEY
+                        && Button::from_key(event.code) == Some(Button::VolumeDown)
+                        && event.value != 0;
                 }
             }
         }
@@ -3374,8 +3379,11 @@ impl ButtonDevice {
             .map_err(|err| format!("open: {err}"))?;
         let fd = file.as_raw_fd();
 
-        let keys = query_button_keys(fd).map_err(|err| format!("query navigation keys: {err}"))?;
-        if !keys.any() {
+        let keys = query_key_bits(fd).map_err(|err| format!("query navigation keys: {err}"))?;
+        if !Button::ALL
+            .into_iter()
+            .any(|button| has_button(&keys, button))
+        {
             return Err("device does not advertise hardware navigation keys".to_string());
         }
 
@@ -3424,10 +3432,11 @@ impl ButtonState {
             return;
         }
 
-        match event.code {
-            KEY_VOLUMEUP if matches!(event.value, 1 | 2) => events.push(ButtonEvent::Previous),
-            KEY_VOLUMEDOWN if matches!(event.value, 1 | 2) => events.push(ButtonEvent::Next),
-            KEY_POWER => self.handle_power(event.value, events),
+        let pressed_or_repeated = matches!(event.value, 1 | 2);
+        match Button::from_key(event.code) {
+            Some(Button::VolumeUp) if pressed_or_repeated => events.push(ButtonEvent::Previous),
+            Some(Button::VolumeDown) if pressed_or_repeated => events.push(ButtonEvent::Next),
+            Some(Button::Power) => self.handle_power(event.value, events),
             _ => {}
         }
     }
@@ -3464,19 +3473,6 @@ impl ButtonState {
 
         self.power_long_reported = true;
         events.push(ButtonEvent::OpenMenu);
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ButtonKeys {
-    volume_up: bool,
-    volume_down: bool,
-    power: bool,
-}
-
-impl ButtonKeys {
-    fn any(self) -> bool {
-        self.volume_up || self.volume_down || self.power
     }
 }
 
@@ -3753,14 +3749,14 @@ fn query_axis(fd: i32, code: u16) -> io::Result<Axis> {
     })
 }
 
-fn query_button_keys(fd: i32) -> io::Result<ButtonKeys> {
+fn query_key_bits(fd: i32) -> io::Result<[u8; KEY_BITS_BYTES]> {
     let mut bits = [0u8; KEY_BITS_BYTES];
     ioctl_read(fd, eviocgbit(EV_KEY, bits.len()), &mut bits)?;
-    Ok(ButtonKeys {
-        volume_up: test_bit(&bits, KEY_VOLUMEUP),
-        volume_down: test_bit(&bits, KEY_VOLUMEDOWN),
-        power: test_bit(&bits, KEY_POWER),
-    })
+    Ok(bits)
+}
+
+fn has_button(bits: &[u8], button: Button) -> bool {
+    button.keys().iter().any(|&key| test_bit(bits, key))
 }
 
 fn test_bit(bits: &[u8], bit: u16) -> bool {
@@ -3815,10 +3811,6 @@ const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const SYN_REPORT: u16 = 0x00;
-const KEY_VOLUMEDOWN: u16 = 0x72;
-const KEY_VOLUMEUP: u16 = 0x73;
-const KEY_POWER: u16 = 0x74;
-const KEY_BITS_BYTES: usize = KEY_POWER as usize / 8 + 1;
 const BTN_TOUCH: u16 = 0x14a;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -3850,6 +3842,7 @@ struct InputAbsInfo {
 #[cfg(test)]
 mod button_tests {
     use super::*;
+    use crate::keys::{KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
 
     fn event(type_: u16, code: u16, value: i32) -> InputEvent {
         InputEvent {
