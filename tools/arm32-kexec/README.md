@@ -68,8 +68,8 @@ Every invocation uses `-M virt -cpu cortex-a15 -smp 1 -m 256M -nographic` and
 boots the same kernel twice with two **different** external initrds:
 
 1. Source `/init` mounts proc, sysfs and devtmpfs, runs
-   `prepare_kernel_payload(...)` exactly as production does, calls
-   `KexecImage::new(...).load()` and then `exec_loaded_image()`.
+   `KexecImage::new(...).load()`, which prepares the payload exactly as
+   production does, and then `exec_loaded_image()`.
 2. Destination `/init` requires the destination-only initrd sentinel, no source
    kernel file, the loader-patched `/chosen`, the exact destination command line,
    the live 256 MiB memory map at `0x40000000`, and the DTB source that the case
