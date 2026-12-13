@@ -265,7 +265,7 @@ async fn autoboot(
     // Fails at once if there is no display to show it on.
     let _ = splash_shown.recv().await;
     if menu_key.pressed() {
-        tracing::info!("volume-down pressed; entering the boot menu");
+        tracing::info!("volume-down or home pressed; entering the boot menu");
     } else {
         boot_default_or_stay(&entries);
     }

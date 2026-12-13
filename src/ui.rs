@@ -3317,7 +3317,7 @@ impl ButtonInput {
     }
 }
 
-/// Volume-down asks for the boot menu instead of booting the default entry.
+/// Volume-down or home asks for the boot menu instead of booting the default entry.
 pub(crate) struct MenuKey {
     devices: Vec<File>,
     pressed: bool,
@@ -3347,7 +3347,7 @@ impl MenuKey {
         Self { devices, pressed }
     }
 
-    /// True if volume-down was held when watching began or pressed since.
+    /// True if either was held when watching began or pressed since.
     pub(crate) fn pressed(&mut self) -> bool {
         let mut buffer = [0u8; mem::size_of::<InputEvent>() * 32];
         for device in &mut self.devices {
@@ -3875,6 +3875,18 @@ mod button_tests {
                 ButtonEvent::Next,
             ]
         );
+    }
+
+    #[test]
+    fn home_button_acts_as_volume_down() {
+        let mut state = ButtonState::default();
+        let mut events = Vec::new();
+
+        for &key in Button::VolumeDown.keys() {
+            state.handle(event(EV_KEY, key, 1), &mut events);
+        }
+
+        assert_eq!(events, vec![ButtonEvent::Next; 3]);
     }
 
     #[test]
