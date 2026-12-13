@@ -68,7 +68,8 @@ Board-specific names are tried before generic SoC names. For Ferrari's
 `xiaomi,ferrari`, `qcom,msm8939` identity, the search includes:
 
 - `qcom/msm8939-xiaomi-ferrari.dtb` (Linux arm64 layout)
-- `qcom-msm8939-xiaomi-ferrari.dtb` (vendor-prefixed flat layout)
+- `qcom-msm8939-xiaomi-ferrari.dtb` (vendor-prefixed flat layout, as on ARM32)
+- `qcom/qcom-msm8939-xiaomi-ferrari.dtb` (Linux ARM32 layout with its vendor directory)
 - `msm8939-xiaomi-ferrari.dtb` (boot-deploy's flattened layout)
 
 These board-specific layouts are also supported by BLS `fdtdir`, in the same

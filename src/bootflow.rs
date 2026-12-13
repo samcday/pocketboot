@@ -2967,6 +2967,7 @@ mod tests {
         let layouts = [
             "qcom/msm8939-xiaomi-ferrari.dtb",
             "qcom-msm8939-xiaomi-ferrari.dtb",
+            "qcom/qcom-msm8939-xiaomi-ferrari.dtb",
             "msm8939-xiaomi-ferrari.dtb",
             "qcom/msm8939.dtb",
         ];
