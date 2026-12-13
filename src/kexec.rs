@@ -1358,7 +1358,10 @@ mod fdt {
                 }
             }
         }
-        contract_tree(dtb)?;
+        let (_, structure_end) = contract_tree_with_end(dtb)?;
+        if structure_end != header.size_dt_struct {
+            return invalid_data("DTB structure has data after END");
+        }
         if trailer[header.totalsize..].iter().any(|&byte| byte != 0) {
             return invalid_data("multiple appended DTBs or nonzero trailing data are unsupported");
         }
@@ -2016,6 +2019,10 @@ mod fdt {
     }
 
     fn contract_tree(dtb: &[u8]) -> io::Result<ContractNode> {
+        contract_tree_with_end(dtb).map(|(root, _)| root)
+    }
+
+    fn contract_tree_with_end(dtb: &[u8]) -> io::Result<(ContractNode, usize)> {
         let header = Header::parse(dtb)?;
         let structure = checked_slice(
             dtb,
@@ -2079,10 +2086,8 @@ mod fdt {
                 }
                 FDT_NOP => {}
                 FDT_END if stack.is_empty() => {
-                    if cursor != structure.len() {
-                        return invalid_data("DTB structure has data after END");
-                    }
-                    return root.ok_or_else(|| invalid_data_error("DTB has no root node"));
+                    let root = root.ok_or_else(|| invalid_data_error("DTB has no root node"))?;
+                    return Ok((root, cursor));
                 }
                 FDT_END => return invalid_data("DTB has unterminated nodes"),
                 _ => return invalid_data(format!("DTB has unknown structure token {token}")),
