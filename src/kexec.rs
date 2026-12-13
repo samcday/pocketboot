@@ -1268,7 +1268,10 @@ fn page_align(value: u64) -> io::Result<u64> {
 
 // Appended-DTB validation is architecture-independent; the handoff helpers
 // are used only by the ARM loaders and their host tests.
-#[cfg_attr(not(any(target_arch = "aarch64", target_arch = "arm", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "arm", test)),
+    allow(dead_code)
+)]
 mod fdt {
     use std::io;
 
@@ -1408,6 +1411,7 @@ mod fdt {
         build_dtb(&header, &reserve_map, &new_struct, &strings)
     }
 
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm", test))]
     pub(super) fn graft_memory(dtb: &[u8], live_dtb: &[u8]) -> io::Result<Vec<u8>> {
         // Memory reg properties are copied verbatim, so their parent cell
         // widths must agree. Never silently reinterpret a 64-bit RAM map as

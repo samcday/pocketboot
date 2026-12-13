@@ -157,7 +157,7 @@ fn require_efi_stub(kernel: &File) -> io::Result<()> {
 /// Name the failing production step in the serial FAIL record, so a payload
 /// preparation error is told apart from a later loader rejection.
 fn prepare_failure(error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("prepare_kernel_payload: {error}"))
+    io::Error::new(error.kind(), format!("KexecImage::new: {error}"))
 }
 
 /// Source stage: run payload preparation and the real loader, then hand off.
@@ -179,17 +179,17 @@ fn source_stage(case: &str) -> io::Result<()> {
     };
     println!("ARM32-KEXEC-SMOKE: LOAD case={case}");
     io::stdout().flush()?;
-    // Both production callers prepare the kernel payload before the loader;
-    // skipping this step left the EFI-stub and gzip branches untested.
-    let kernel = kexec::prepare_kernel_payload(File::open("/destination.zImage")?)
-        .map_err(prepare_failure)?;
+    // KexecImage::new prepares the payload, which covers the EFI-stub and
+    // gzip branches.
+    let kernel = File::open("/destination.zImage")?;
     require_efi_stub(&kernel)?;
     kexec::KexecImage::new(
         kernel,
         Some(File::open("/destination.cpio.gz")?),
         dtb,
         &destination_cmdline(case),
-    )?
+    )
+    .map_err(prepare_failure)?
     .load()?;
     io::stdout().flush()?;
     kexec::exec_loaded_image()
