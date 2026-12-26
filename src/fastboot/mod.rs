@@ -14,7 +14,10 @@ use gadgetry_most_foul::{
     Class,
     function::{
         Handle,
-        custom::{Custom, Endpoint, EndpointDirection, EndpointIn, EndpointOut, Event, Interface},
+        custom::{
+            Custom, Endpoint, EndpointDirection, EndpointIn, EndpointOut, Event, Interface,
+            OsExtCompat, OsExtProp,
+        },
     },
 };
 
@@ -34,6 +37,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const FASTBOOT_SUBCLASS: u8 = 0x42;
 const FASTBOOT_PROTOCOL: u8 = 0x03;
+/// Android's interface GUID, which fastboot.exe looks for.
+const ANDROID_INTERFACE_GUID: &str = "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}";
 
 pub(crate) type PostResponseAction = Box<dyn FnOnce() -> io::Result<()> + Send + 'static>;
 pub(crate) trait CommandHandler: Send + Sync {
@@ -134,7 +139,12 @@ impl UsbFunction {
                     "fastboot",
                 )
                 .with_endpoint(Endpoint::bulk(rx_dir))
-                .with_endpoint(Endpoint::bulk(tx_dir)),
+                .with_endpoint(Endpoint::bulk(tx_dir))
+                .with_os_ext_compat(OsExtCompat::winusb())
+                .with_os_ext_prop(OsExtProp::new(
+                    "DeviceInterfaceGUID",
+                    ANDROID_INTERFACE_GUID,
+                )),
             )
             .build();
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 use gadgetry_most_foul::{
-    Class, Config, Gadget as RawGadget, Id, RegGadget, Strings, Udc, default_udc,
+    Class, Config, Gadget as RawGadget, Id, OsDescriptor, RegGadget, Strings, Udc, default_udc,
     function::{
         Handle,
         serial::{Serial, SerialClass},
@@ -249,7 +249,8 @@ impl Gadget {
             Id::new(VENDOR_ID, PRODUCT_ID),
             Strings::new("pocketboot", "pocketboot", &self.serialno),
         )
-        .with_config(config);
+        .with_config(config)
+        .with_os_descriptor(OsDescriptor::microsoft());
 
         let reg = gadget.register()?;
         tracing::info!(path = %reg.path().display(), "USB gadget registered");
