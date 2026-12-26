@@ -3,7 +3,7 @@ use crate::fastboot::{Command, CommandMap};
 mod boot;
 mod cat;
 mod dmesg;
-mod flash;
+pub(super) mod flash;
 mod getvar;
 mod partitions;
 mod reboot;

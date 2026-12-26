@@ -1,11 +1,14 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     os::fd::AsRawFd,
     path::Path,
 };
 
-use crate::fastboot::{CommandContext, CommandResult};
+use crate::{
+    fastboot::{CommandContext, CommandResult},
+    install::Piece,
+};
 
 use super::partitions;
 
@@ -36,6 +39,14 @@ const ALLOWED_PARTITION_BASES: [&str; 7] = [
 
 pub(super) fn handle(context: &mut CommandContext<'_>, command: &str) -> io::Result<CommandResult> {
     let requested = parse_flash_partition(command)?;
+    let result = flash(context, requested);
+    if let Err(err) = &result {
+        context.install.failed(requested, err);
+    }
+    result
+}
+
+fn flash(context: &mut CommandContext<'_>, requested: &str) -> io::Result<CommandResult> {
     let partition = writable_target(requested, "flashing")?;
 
     let size = context.staged_len()?;
@@ -50,7 +61,15 @@ pub(super) fn handle(context: &mut CommandContext<'_>, command: &str) -> io::Res
             partition.fastboot_name(),
             partition.dev_path.display()
         ))?;
-        let stats = flash_sparse(&mut source, &partition.dev_path, partition.size_bytes, size)?;
+        let piece = sparse_piece(&mut source)?;
+        let stats = flash_sparse(
+            &mut source,
+            &partition.dev_path,
+            partition.size_bytes,
+            size,
+            &mut |position| context.install.writing(requested, piece, position),
+        )?;
+        context.install.written(requested, piece);
         context.info(format!(
             "wrote {} data bytes from {} sparse chunks; expanded size {} bytes",
             stats.written_size, stats.chunks, stats.expanded_size
@@ -72,7 +91,15 @@ pub(super) fn handle(context: &mut CommandContext<'_>, command: &str) -> io::Res
         partition.fastboot_name(),
         partition.dev_path.display()
     ))?;
-    let written = flash_raw(&mut source, &partition.dev_path, size)?;
+    let piece = Piece {
+        start: 0,
+        end: size,
+        total: size,
+    };
+    let written = flash_raw(&mut source, &partition.dev_path, size, &mut |position| {
+        context.install.writing(requested, piece, position)
+    })?;
+    context.install.written(requested, piece);
     context.info(format!("wrote {written} bytes"))?;
     context.okay(format!("flashed {}", partition.fastboot_name()))?;
     Ok(CommandResult::continue_())
@@ -185,7 +212,52 @@ fn is_sparse_image(source: &mut File) -> io::Result<bool> {
     Ok(read == magic.len() && magic == ANDROID_SPARSE_MAGIC)
 }
 
-fn flash_raw(source: &mut File, target: &Path, mut remaining: u64) -> io::Result<u64> {
+/// Where a downloaded sparse image starts in the whole image, and the size of
+/// the whole image. `None` if `download` isn't the beginning of a sparse image.
+pub(in crate::fastboot) fn sparse_start(download: &[u8]) -> Option<(u64, u64)> {
+    let mut source = Cursor::new(download);
+    let header = SparseHeader::read_from(&mut source).ok()?;
+    let chunk = SparseChunkHeader::read_from(&mut source, header.chunk_header_size).ok()?;
+    let start = if chunk.chunk_type == SPARSE_CHUNK_DONT_CARE {
+        chunk.output_size(header.block_size).ok()?
+    } else {
+        0
+    };
+    Some((start, header.expanded_size().ok()?))
+}
+
+/// Hosts split a big image into sparse images that each skip the other parts.
+fn sparse_piece(source: &mut (impl Read + Seek)) -> io::Result<Piece> {
+    source.seek(SeekFrom::Start(0))?;
+    let header = SparseHeader::read_from(source)?;
+    let mut position = 0u64;
+    let mut start = None;
+    let mut end = 0;
+    for _ in 0..header.total_chunks {
+        let chunk = SparseChunkHeader::read_from(source, header.chunk_header_size)?;
+        let next = position
+            .checked_add(chunk.output_size(header.block_size)?)
+            .ok_or_else(|| invalid_data("Android sparse write position overflows"))?;
+        if matches!(chunk.chunk_type, SPARSE_CHUNK_RAW | SPARSE_CHUNK_FILL) {
+            start.get_or_insert(position);
+            end = next;
+        }
+        skip_input(source, chunk.data_size)?;
+        position = next;
+    }
+    Ok(Piece {
+        start: start.unwrap_or(0),
+        end,
+        total: header.expanded_size()?,
+    })
+}
+
+fn flash_raw(
+    source: &mut File,
+    target: &Path,
+    mut remaining: u64,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<u64> {
     source.seek(SeekFrom::Start(0))?;
     let mut target = File::options()
         .write(true)
@@ -202,6 +274,7 @@ fn flash_raw(source: &mut File, target: &Path, mut remaining: u64) -> io::Result
         target.write_all(&buffer[..chunk_len])?;
         remaining -= chunk_len as u64;
         written += chunk_len as u64;
+        progress(written);
     }
 
     target.sync_all()?;
@@ -303,7 +376,7 @@ struct SparseHeader {
 }
 
 impl SparseHeader {
-    fn read_from(source: &mut File) -> io::Result<Self> {
+    fn read_from(source: &mut (impl Read + Seek)) -> io::Result<Self> {
         let magic = read_u32_le(source)?;
         if magic != ANDROID_SPARSE_MAGIC_LE {
             return Err(invalid_data("invalid Android sparse image magic"));
@@ -365,7 +438,7 @@ struct SparseChunkHeader {
 }
 
 impl SparseChunkHeader {
-    fn read_from(source: &mut File, header_size: u16) -> io::Result<Self> {
+    fn read_from(source: &mut (impl Read + Seek), header_size: u16) -> io::Result<Self> {
         let chunk_type = read_u16_le(source)?;
         let _reserved = read_u16_le(source)?;
         let chunk_blocks = read_u32_le(source)?;
@@ -397,6 +470,7 @@ fn flash_sparse(
     target: &Path,
     partition_size: u64,
     staged_size: u64,
+    progress: &mut dyn FnMut(u64),
 ) -> io::Result<SparseFlashStats> {
     source.seek(SeekFrom::Start(0))?;
     let header = SparseHeader::read_from(source)?;
@@ -432,7 +506,9 @@ fn flash_sparse(
                 if chunk.data_size != output_size {
                     return Err(invalid_data("Android sparse raw chunk size is invalid"));
                 }
-                copy_exact(source, &mut target, output_size)?;
+                copy_exact(source, &mut target, output_size, &mut |copied| {
+                    progress(position + copied)
+                })?;
                 written_size = checked_add_written(written_size, output_size)?;
             }
             SPARSE_CHUNK_FILL => {
@@ -440,7 +516,9 @@ fn flash_sparse(
                     return Err(invalid_data("Android sparse fill chunk size is invalid"));
                 }
                 let fill = read_fill(source)?;
-                write_fill(&mut target, fill, output_size)?;
+                write_fill(&mut target, fill, output_size, &mut |filled| {
+                    progress(position + filled)
+                })?;
                 written_size = checked_add_written(written_size, output_size)?;
             }
             SPARSE_CHUNK_DONT_CARE => {
@@ -488,7 +566,13 @@ fn checked_add_written(left: u64, right: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid_data("Android sparse written byte count overflows"))
 }
 
-fn copy_exact(source: &mut File, target: &mut File, mut remaining: u64) -> io::Result<()> {
+fn copy_exact(
+    source: &mut File,
+    target: &mut File,
+    size: u64,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut remaining = size;
     let mut buffer = vec![0; COPY_CHUNK];
     while remaining > 0 {
         let chunk_len = usize::try_from(remaining.min(buffer.len() as u64))
@@ -496,11 +580,18 @@ fn copy_exact(source: &mut File, target: &mut File, mut remaining: u64) -> io::R
         source.read_exact(&mut buffer[..chunk_len])?;
         target.write_all(&buffer[..chunk_len])?;
         remaining -= chunk_len as u64;
+        progress(size - remaining);
     }
     Ok(())
 }
 
-fn write_fill(target: &mut File, fill: [u8; 4], mut remaining: u64) -> io::Result<()> {
+fn write_fill(
+    target: &mut File,
+    fill: [u8; 4],
+    size: u64,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut remaining = size;
     let mut buffer = vec![0; COPY_CHUNK];
     for value in buffer.chunks_exact_mut(fill.len()) {
         value.copy_from_slice(&fill);
@@ -511,6 +602,7 @@ fn write_fill(target: &mut File, fill: [u8; 4], mut remaining: u64) -> io::Resul
             .map_err(|_| invalid_input("sparse fill chunk is too large for this platform"))?;
         target.write_all(&buffer[..chunk_len])?;
         remaining -= chunk_len as u64;
+        progress(size - remaining);
     }
     Ok(())
 }
@@ -521,19 +613,19 @@ fn read_fill(source: &mut File) -> io::Result<[u8; 4]> {
     Ok(fill)
 }
 
-fn read_u16_le(source: &mut File) -> io::Result<u16> {
+fn read_u16_le(source: &mut impl Read) -> io::Result<u16> {
     let mut bytes = [0; 2];
     source.read_exact(&mut bytes)?;
     Ok(u16::from_le_bytes(bytes))
 }
 
-fn read_u32_le(source: &mut File) -> io::Result<u32> {
+fn read_u32_le(source: &mut impl Read) -> io::Result<u32> {
     let mut bytes = [0; 4];
     source.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn skip_input(source: &mut File, bytes: u64) -> io::Result<()> {
+fn skip_input(source: &mut impl Seek, bytes: u64) -> io::Result<()> {
     let bytes = i64::try_from(bytes).map_err(|_| invalid_input("skip length is too large"))?;
     source.seek(SeekFrom::Current(bytes))?;
     Ok(())
@@ -648,7 +740,14 @@ mod tests {
         image.extend_from_slice(&fill);
         let mut source = payload_file(&image);
 
-        let stats = flash_sparse(&mut source, &target, 4 * 4096, image.len() as u64).unwrap();
+        let stats = flash_sparse(
+            &mut source,
+            &target,
+            4 * 4096,
+            image.len() as u64,
+            &mut |_| {},
+        )
+        .unwrap();
         let flashed = fs::read(&target).unwrap();
 
         assert_eq!(stats.expanded_size, 4 * 4096);
@@ -680,6 +779,7 @@ mod tests {
             &target,
             4 * 4096,
             first_image.len() as u64,
+            &mut |_| {},
         )
         .unwrap();
 
@@ -690,14 +790,26 @@ mod tests {
         second_image.extend_from_slice(&second_block);
         second_image.extend_from_slice(&sparse_chunk_header(SPARSE_CHUNK_DONT_CARE, 2, 12));
         let mut second_source = payload_file(&second_image);
+        assert_eq!(
+            sparse_piece(&mut second_source).unwrap(),
+            Piece {
+                start: 4096,
+                end: 2 * 4096,
+                total: 4 * 4096,
+            }
+        );
+        assert_eq!(sparse_start(&second_image), Some((4096, 4 * 4096)));
+        let mut positions = Vec::new();
 
         flash_sparse(
             &mut second_source,
             &target,
             4 * 4096,
             second_image.len() as u64,
+            &mut |position| positions.push(position),
         )
         .unwrap();
+        assert_eq!(positions, [2 * 4096]);
 
         let flashed = fs::read(&target).unwrap();
         assert_eq!(&flashed[..4096], first_block.as_slice());
@@ -715,7 +827,8 @@ mod tests {
         image.extend_from_slice(&sparse_chunk_header(SPARSE_CHUNK_DONT_CARE, 2, 12));
         let mut source = payload_file(&image);
 
-        let err = flash_sparse(&mut source, &target, 4096, image.len() as u64).unwrap_err();
+        let err =
+            flash_sparse(&mut source, &target, 4096, image.len() as u64, &mut |_| {}).unwrap_err();
 
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
