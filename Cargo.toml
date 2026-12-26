@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "pocketpreboot", "xtask"]
+members = [".", "pocketpreboot", "pocketsplash", "xtask"]
 resolver = "3"
 
 [package]

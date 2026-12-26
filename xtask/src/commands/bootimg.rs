@@ -10,7 +10,6 @@ use sha1::{Digest, Sha1};
 
 use crate::Result;
 
-use super::preboot;
 use super::{
     FeatureSet, KernelDevice,
     config::{self, BootImgConfig, DtbhConfig, PrebootConfig, QcdtConfig},
@@ -18,6 +17,7 @@ use super::{
     kernel::{kernel_arch, kernel_dtb_path, kernel_dtb_stem},
     target_dir, workspace_root,
 };
+use super::{preboot, splash};
 
 #[cfg(test)]
 use super::config::DEFAULT_BOOTIMG_KERNEL_IMAGE;
@@ -75,6 +75,7 @@ fn bootimg(args: BootImgArgs) -> Result<()> {
     let payload_image = bootimg_kernel_image(config, &device_config.device_path, &out_dir, &arch)?;
     ensure_file(&payload_image, "kernel image")?;
     ensure_file(&dtb, "device tree blob")?;
+    let with_splash = device_config.kernel.splash == Some(true);
     let image = if let Some(preboot) = &config.preboot {
         stage_preboot_kernel(
             &workspace_root,
@@ -82,6 +83,18 @@ fn bootimg(args: BootImgArgs) -> Result<()> {
             preboot,
             &payload_image,
             &out_dir.join("pocketpreboot-kernel.img"),
+        )?
+    } else if with_splash {
+        if arch != "arm" || config.kernel_image != "zImage" {
+            return Err(format!(
+                "{}: splash requires an ARM32 zImage",
+                device_config.device_path.display()
+            ));
+        }
+        splash::prepend(
+            &workspace_root,
+            &payload_image,
+            &out_dir.join("pocketsplash-zImage"),
         )?
     } else {
         payload_image.clone()
@@ -91,7 +104,7 @@ fn bootimg(args: BootImgArgs) -> Result<()> {
 
     println!("wrote {}", output.display());
     println!("image {}", image.display());
-    if config.preboot.is_some() {
+    if config.preboot.is_some() || with_splash {
         println!("payload {}", payload_image.display());
     }
     println!("dtb {}", dtb.display());

@@ -79,6 +79,8 @@ pub(super) struct KernelConfig {
     pub(super) dtb_stem: Option<String>,
     pub(super) dtb: Option<bool>,
     pub(super) dtbo_mask_manifest: Option<PathBuf>,
+    /// Draw a splash on the bootloader's framebuffer before the zImage starts.
+    pub(super) splash: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -458,6 +460,9 @@ fn merge_kernel(merged: &mut KernelConfig, layer: &KernelConfig) {
     }
     if layer.dtbo_mask_manifest.is_some() {
         merged.dtbo_mask_manifest = layer.dtbo_mask_manifest.clone();
+    }
+    if layer.splash.is_some() {
+        merged.splash = layer.splash;
     }
 }
 

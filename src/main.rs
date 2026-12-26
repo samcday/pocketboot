@@ -108,11 +108,10 @@ async fn run() -> Result<()> {
         && !cmdline.is_set(MENU_CMDLINE_PARAM)
         && drm_page_flips == 0
         && !ui_animation_lab;
-    let (splash_tx, splash_shown) = async_channel::bounded(1);
     let screen = if charger_mode {
         ui::Screen::Charger
     } else if autoboot_wanted {
-        ui::Screen::Splash(splash_tx)
+        ui::Screen::Black
     } else {
         ui::Screen::Menu
     };
@@ -131,7 +130,7 @@ async fn run() -> Result<()> {
     };
     let mut scanned = None;
     if autoboot_wanted {
-        scanned = Some(autoboot(&event_rx, splash_shown).await);
+        scanned = Some(autoboot(&event_rx).await);
         if let Some(ui) = &ui {
             ui.show_menu();
         }
@@ -235,12 +234,9 @@ fn spawn_boot_discovery(event_tx: async_channel::Sender<CoordinatorEvent>) {
     });
 }
 
-/// Boots the default entry while the splash is up. Only returns if the boot
+/// Boots the default entry without waiting for the UI. Only returns if the boot
 /// menu has to take over, with how far the scan got.
-async fn autoboot(
-    events: &async_channel::Receiver<CoordinatorEvent>,
-    splash_shown: async_channel::Receiver<()>,
-) -> CoordinatorEvent {
+async fn autoboot(events: &async_channel::Receiver<CoordinatorEvent>) -> CoordinatorEvent {
     let mut menu_key = ui::MenuKey::watch();
     let mut found = Vec::new();
     let discovery = async {
@@ -262,8 +258,6 @@ async fn autoboot(
     let Some(entries) = finished else {
         return CoordinatorEvent::DiscoveryUpdate(found);
     };
-    // Fails at once if there is no display to show it on.
-    let _ = splash_shown.recv().await;
     if menu_key.pressed() {
         tracing::info!("volume-down or home pressed; entering the boot menu");
     } else {

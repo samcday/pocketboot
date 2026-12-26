@@ -113,7 +113,7 @@ jobs:
         with:
           toolchain: "1.96.0"
           components: clippy,rustfmt
-          target: aarch64-unknown-linux-musl,aarch64-unknown-none,armv7-unknown-linux-musleabihf
+          target: aarch64-unknown-linux-musl,aarch64-unknown-none,armv7-unknown-linux-musleabihf,armv7a-none-eabi
           rustflags: ""
           cache-shared-key: pocketboot-hygiene-${{ matrix.check }}-df-${{ hashFiles('.github/Dockerfile') }}
           cache-bin: false
@@ -146,6 +146,9 @@ jobs:
                 -p pocketpreboot --bin pocketpreboot --features "$features" -- -D warnings
             done
           done
+
+          cargo clippy --locked --release --target armv7a-none-eabi \
+            -p pocketsplash -- -D warnings
 
       - name: Run Rust tests
         if: matrix.check == 'test'

@@ -3,6 +3,7 @@ name = "Qualcomm APQ8064"
 [kernel]
 arch = "arm"
 image = "zImage"
+splash = true
 
 [kernel-source]
 # apq8064-mainline tree, branch qcom-apq8064-v7.2.

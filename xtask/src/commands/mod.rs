@@ -8,6 +8,7 @@ pub(crate) mod kernel;
 pub(crate) mod kernel_src;
 pub(crate) mod preboot;
 pub(crate) mod qemu;
+mod splash;
 
 use std::{
     env,

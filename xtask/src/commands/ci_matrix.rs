@@ -6,7 +6,7 @@ use crate::Result;
 
 use super::{
     KernelDevice, config, cpio::DEFAULT_TARGET, preboot::DEFAULT_TARGET as PREBOOT_TARGET,
-    workspace_root,
+    splash::TARGET as SPLASH_TARGET, workspace_root,
 };
 
 #[derive(clap::Args, Debug)]
@@ -51,12 +51,10 @@ fn ci_matrix(workspace_root: &Path) -> Result<CiMatrix> {
             .target
             .clone()
             .unwrap_or_else(|| DEFAULT_TARGET.to_string());
-        let preboot = device_config
-            .bootimg
-            .as_ref()
-            .and_then(|bootimg| bootimg.preboot.as_ref())
-            .is_some();
-        let rust_targets = rust_targets(&cpio_target, preboot);
+        let bootimg = device_config.bootimg.as_ref();
+        let preboot = bootimg.is_some_and(|bootimg| bootimg.preboot.is_some());
+        let splash = bootimg.is_some() && device_config.kernel.splash == Some(true);
+        let rust_targets = rust_targets(&cpio_target, preboot, splash);
         let rust_cache = sanitize(&rust_targets);
         include.push(CiMatrixEntry {
             name: device_id.clone(),
@@ -73,12 +71,15 @@ fn ci_matrix(workspace_root: &Path) -> Result<CiMatrix> {
     Ok(CiMatrix { include })
 }
 
-fn rust_targets(cpio_target: &str, preboot: bool) -> String {
+fn rust_targets(cpio_target: &str, preboot: bool, splash: bool) -> String {
+    let mut targets = vec![cpio_target];
     if preboot && cpio_target != PREBOOT_TARGET {
-        format!("{cpio_target},{PREBOOT_TARGET}")
-    } else {
-        cpio_target.to_string()
+        targets.push(PREBOOT_TARGET);
     }
+    if splash {
+        targets.push(SPLASH_TARGET);
+    }
+    targets.join(",")
 }
 
 fn configured_devices(workspace_root: &Path) -> Result<Vec<KernelDevice>> {
