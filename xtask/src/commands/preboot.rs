@@ -127,7 +127,7 @@ fn build_preboot(workspace_root: &Path, target: &str, features: &FeatureSet) -> 
     }
 }
 
-fn objcopy_binary(elf: &Path, output: &Path) -> Result<()> {
+pub(super) fn objcopy_binary(elf: &Path, output: &Path) -> Result<()> {
     let mut candidates = Vec::new();
     if let Some(objcopy) = env::var_os("OBJCOPY") {
         candidates.push(objcopy);

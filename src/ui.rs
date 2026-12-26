@@ -86,8 +86,8 @@ pub(crate) struct BootMenuEntryInfo {
 pub(crate) enum Screen {
     Menu,
     Charger,
-    /// Just the logo, until `Handle::show_menu`. Signals once it is on screen.
-    Splash(async_channel::Sender<()>),
+    /// Nothing, until `Handle::show_menu`.
+    Black,
 }
 
 #[derive(Debug)]
@@ -183,6 +183,13 @@ fn run(
         duration_us = duration_us(drm_open_start.elapsed()),
         "POCKETBOOT_UI_DRM_OPEN_TIMING"
     );
+    if matches!(screen, Screen::Black) {
+        // New buffers are black; some panels turn white without a frame.
+        kms_display.present(0)?;
+        if commands.recv_blocking().is_err() {
+            return Ok(());
+        }
+    }
     kms_display.lab_page_flip_markers_remaining = if ui_animation_lab { 0 } else { drm_page_flips };
     let setup_start = Instant::now();
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -209,7 +216,6 @@ fn run(
     // Don't draw the charging screen over the menu in the animation lab.
     let charger_mode = matches!(screen, Screen::Charger) && !ui_animation_lab;
     main_window.set_charger_mode(charger_mode);
-    main_window.set_splash_mode(matches!(screen, Screen::Splash(_)));
     let charger_actions = actions.clone();
     main_window.on_power_action(move |action| {
         if ui_animation_lab {
@@ -286,9 +292,6 @@ fn run(
             charger.poll(&main_window, &mut kms_display)?;
 
             for report in touch.poll(kms_display.width, kms_display.height) {
-                if main_window.get_splash_mode() {
-                    continue;
-                }
                 if charger.active {
                     if matches!(report.kind, TouchKind::Down) {
                         charger.wake(&window);
@@ -321,9 +324,6 @@ fn run(
             }
 
             for event in buttons.poll() {
-                if main_window.get_splash_mode() {
-                    continue;
-                }
                 if charger.active {
                     charger.handle_button(event, &main_window, &window, &charger_actions);
                     continue;
@@ -364,9 +364,6 @@ fn run(
         }
         if redrawn && !first_frame_logged {
             first_frame_logged = true;
-            if let Screen::Splash(shown) = &screen {
-                let _ = shown.try_send(());
-            }
             tracing::debug!(
                 frame = kms_display.submitted_frames,
                 since_ui_start_us = duration_us(ui_start.elapsed()),
@@ -911,7 +908,8 @@ impl UiCommands {
 
 fn apply_command(window: &MainWindow, command: Command) {
     match command {
-        Command::ShowMenu => window.set_splash_mode(false),
+        // Already handled in run().
+        Command::ShowMenu => {}
         Command::SetBootEntries {
             entries,
             scan_complete,

@@ -50,7 +50,7 @@ RMI4_I2C = true
 RMI4_F11 = true
 RMI4_F12 = true
 
-# Native MDP4/DSI display with the Magna OCTA panel, instead of the splash.
+# Native MDP4/DSI display with the Magna OCTA panel, instead of simpledrm.
 DRM_SIMPLEDRM = false
 IOMMU_SUPPORT = true
 MSM_IOMMU = true
