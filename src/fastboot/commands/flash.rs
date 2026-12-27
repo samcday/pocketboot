@@ -215,17 +215,22 @@ fn is_sparse_image(source: &mut File) -> io::Result<bool> {
 }
 
 /// Where a downloaded sparse image starts in the whole image, and the size of
-/// the whole image. `None` if `download` isn't the beginning of a sparse image.
+/// the whole image. `None` if `download` isn't the beginning of a sparse image,
+/// or doesn't reach its first data.
 pub(in crate::fastboot) fn sparse_start(download: &[u8]) -> Option<(u64, u64)> {
     let mut source = Cursor::new(download);
     let header = SparseHeader::read_from(&mut source).ok()?;
-    let chunk = SparseChunkHeader::read_from(&mut source, header.chunk_header_size).ok()?;
-    let start = if chunk.chunk_type == SPARSE_CHUNK_DONT_CARE {
-        chunk.output_size(header.block_size).ok()?
-    } else {
-        0
-    };
-    Some((start, header.expanded_size().ok()?))
+    let total = header.expanded_size().ok()?;
+    let mut start = 0u64;
+    for _ in 0..header.total_chunks {
+        let chunk = SparseChunkHeader::read_from(&mut source, header.chunk_header_size).ok()?;
+        if matches!(chunk.chunk_type, SPARSE_CHUNK_RAW | SPARSE_CHUNK_FILL) {
+            return Some((start, total));
+        }
+        start = start.checked_add(chunk.output_size(header.block_size).ok()?)?;
+        skip_input(&mut source, chunk.data_size).ok()?;
+    }
+    None
 }
 
 /// Hosts split a big image into sparse images that each skip the other parts.
@@ -817,6 +822,16 @@ mod tests {
         assert_eq!(&flashed[..4096], first_block.as_slice());
         assert_eq!(&flashed[4096..8192], second_block.as_slice());
         assert!(flashed[8192..].iter().all(|byte| *byte == 0x5a));
+    }
+
+    #[test]
+    fn sparse_start_adds_up_leading_dont_care_chunks() {
+        let mut image = sparse_header(4, 3);
+        image.extend(sparse_chunk_header(SPARSE_CHUNK_DONT_CARE, 1, 12));
+        image.extend(sparse_chunk_header(SPARSE_CHUNK_DONT_CARE, 2, 12));
+        assert_eq!(sparse_start(&image), None);
+        image.extend(sparse_chunk_header(SPARSE_CHUNK_RAW, 1, 12 + 4096));
+        assert_eq!(sparse_start(&image), Some((3 * 4096, 4 * 4096)));
     }
 
     #[test]
