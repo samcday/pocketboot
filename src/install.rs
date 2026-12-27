@@ -4,7 +4,8 @@
 pub(crate) enum Phase {
     Receiving,
     Writing,
-    /// The host still has pieces of the image to send.
+    /// The image isn't written up to its end. The host may have more to send,
+    /// or the rest may be empty: the pieces don't say which one is the last.
     Waiting,
     Done,
     Failed(String),
@@ -90,7 +91,18 @@ impl Tracker {
         );
     }
 
-    /// The host went away. Only matters if it had more data to send.
+    /// Between two pieces, the install may in fact be finished.
+    pub(crate) fn disconnected(&mut self) {
+        if let Some(Status {
+            phase: Phase::Receiving,
+            ..
+        }) = &self.status
+        {
+            self.interrupted("The phone was disconnected");
+        }
+    }
+
+    /// A download failed. Only matters if it was part of an install.
     pub(crate) fn interrupted(&mut self, error: impl ToString) {
         if let Some(Status {
             phase: Phase::Receiving | Phase::Waiting,
@@ -184,14 +196,23 @@ mod tests {
     }
 
     #[test]
-    fn disconnecting_fails_only_an_unfinished_install() {
+    fn disconnecting_fails_only_an_unfinished_download() {
         let (mut tracker, rx) = tracker();
-        tracker.interrupted("gone");
+        tracker.disconnected();
         assert!(rx.try_recv().is_err());
 
         tracker.receiving(0, 100, 10);
-        tracker.interrupted("gone");
-        assert_eq!(last(&rx).phase, Phase::Failed("gone".to_string()));
+        tracker.disconnected();
+        assert!(matches!(last(&rx).phase, Phase::Failed(_)));
+
+        let skips_the_end = Piece {
+            start: 0,
+            end: 50,
+            total: 100,
+        };
+        tracker.written("userdata", skips_the_end);
+        tracker.disconnected();
+        assert_eq!(last(&rx).phase, Phase::Waiting);
 
         let piece = Piece {
             start: 0,
@@ -199,7 +220,7 @@ mod tests {
             total: 100,
         };
         tracker.written("userdata", piece);
-        tracker.interrupted("gone");
+        tracker.disconnected();
         assert_eq!(last(&rx).phase, Phase::Done);
     }
 }

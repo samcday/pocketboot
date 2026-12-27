@@ -881,7 +881,7 @@ export component MainWindow inherits Window {
             text: root.install-state == InstallState.Failed ? root.install-error
                 : root.install-state == InstallState.Done ? "You can restart the phone"
                 : root.install-state == InstallState.Writing ? "Writing to the phone"
-                : root.install-state == InstallState.Stalled ? "Waiting for the computer"
+                : root.install-state == InstallState.Stalled ? "Check on the computer if the install is finished"
                 : "Receiving data from the computer";
             color: #cbd5e1;
             font-size: 30px;

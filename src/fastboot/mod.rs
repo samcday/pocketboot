@@ -247,7 +247,7 @@ impl FastbootServer {
                     return Ok(action);
                 }
                 Err(err) if is_usb_disconnect(&err) => {
-                    self.install.interrupted("The phone was disconnected");
+                    self.install.disconnected();
                     if disconnected {
                         tracing::debug!(errno = err.raw_os_error(), error = ?err, "fastboot host still disconnected");
                     } else {
