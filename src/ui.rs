@@ -33,7 +33,7 @@ use slint::platform::{
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
 
 use crate::{
-    battery,
+    battery, install,
     keys::{Button, KEY_BITS_BYTES},
     power,
 };
@@ -45,6 +45,8 @@ const INPUT: &str = "/dev/input";
 const UI_START_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_SLEEP: Duration = Duration::from_millis(16);
 const POWER_KEY_HOLD: Duration = Duration::from_millis(2500);
+/// How long the host may stay silent before the buttons can close the install screen.
+const INSTALL_STALLED_AFTER: Duration = Duration::from_secs(30);
 const CHARGER_BLANK_AFTER: Duration = Duration::from_secs(15);
 const CHARGER_UNPLUG_POWER_OFF_AFTER: Duration = Duration::from_secs(5);
 /// Used if we never saw the charger. We wait longer in case its driver is just
@@ -122,6 +124,15 @@ impl Handle {
         }
     }
 
+    pub(crate) fn install_reporter(&self) -> impl Fn(install::Status) + Send + use<> {
+        let commands = self.commands.clone();
+        move |status| {
+            if commands.try_send(Command::Install(status)).is_err() {
+                tracing::debug!("UI command channel disconnected");
+            }
+        }
+    }
+
     pub(crate) fn action_receiver(&self) -> async_channel::Receiver<Action> {
         self.actions.clone()
     }
@@ -129,6 +140,7 @@ impl Handle {
 
 enum Command {
     ShowMenu,
+    Install(install::Status),
     SetBootEntries {
         entries: Vec<BootMenuEntryInfo>,
         scan_complete: bool,
@@ -257,6 +269,7 @@ fn run(
     let mut pointer_down = false;
     let mut power_press_context = PowerPressContext::BootMenu;
     let mut charger = ChargerScreen::new(charger_mode);
+    let mut install = InstallScreen::new();
     let mut page_flip_lab = DrmPageFlipLab::new(if ui_animation_lab { 0 } else { drm_page_flips });
     let mut animation_lab = UiAnimationLab::new(ui_animation_lab);
     let mut first_frame_logged = false;
@@ -288,10 +301,27 @@ fn run(
             if let Some(battery) = &mut battery {
                 battery.poll(&main_window);
             }
-            commands.poll(&main_window);
-            charger.poll(&main_window, &mut kms_display)?;
+            if let Some(status) = commands.poll(&main_window) {
+                if !install.visible() {
+                    charger.wake(&window);
+                    if mem::take(&mut pointer_down) {
+                        window.dispatch_event(WindowEvent::PointerExited);
+                    }
+                }
+                install.update(&main_window, status);
+            }
+            install.poll(&main_window);
+            if !install.running() {
+                charger.poll(&main_window, &mut kms_display, install.visible())?;
+            }
 
             for report in touch.poll(kms_display.width, kms_display.height) {
+                if install.visible() {
+                    if matches!(report.kind, TouchKind::Up) && install.close(&main_window) {
+                        charger.wake(&window);
+                    }
+                    continue;
+                }
                 if charger.active {
                     if matches!(report.kind, TouchKind::Down) {
                         charger.wake(&window);
@@ -324,6 +354,13 @@ fn run(
             }
 
             for event in buttons.poll() {
+                if install.visible() {
+                    if matches!(event, ButtonEvent::PowerShortPress) && install.close(&main_window)
+                    {
+                        charger.wake(&window);
+                    }
+                    continue;
+                }
                 if charger.active {
                     charger.handle_button(event, &main_window, &window, &charger_actions);
                     continue;
@@ -389,6 +426,79 @@ fn run(
                 thread::sleep(sleep);
             }
         }
+    }
+}
+
+/// Covers everything else while an image is being flashed.
+struct InstallScreen {
+    phase: Option<install::Phase>,
+    last_update: Instant,
+}
+
+impl InstallScreen {
+    fn new() -> Self {
+        Self {
+            phase: None,
+            last_update: Instant::now(),
+        }
+    }
+
+    fn visible(&self) -> bool {
+        self.phase.is_some()
+    }
+
+    fn running(&self) -> bool {
+        self.visible() && !self.closable()
+    }
+
+    fn closable(&self) -> bool {
+        self.stalled()
+            || matches!(
+                self.phase,
+                Some(install::Phase::Done | install::Phase::Failed(_))
+            )
+    }
+
+    fn stalled(&self) -> bool {
+        matches!(
+            self.phase,
+            Some(install::Phase::Receiving | install::Phase::Waiting)
+        ) && self.last_update.elapsed() >= INSTALL_STALLED_AFTER
+    }
+
+    fn update(&mut self, main_window: &MainWindow, status: install::Status) {
+        if !self.visible() {
+            main_window.invoke_show_install();
+        }
+        main_window.set_install_target(status.target.into());
+        main_window.set_install_permille(status.permille.into());
+        main_window.set_install_state(match &status.phase {
+            install::Phase::Receiving | install::Phase::Waiting => InstallState::Receiving,
+            install::Phase::Writing => InstallState::Writing,
+            install::Phase::Done => InstallState::Done,
+            install::Phase::Failed(error) => {
+                main_window.set_install_error(error.into());
+                InstallState::Failed
+            }
+        });
+        self.phase = Some(status.phase);
+        self.last_update = Instant::now();
+    }
+
+    fn poll(&self, main_window: &MainWindow) {
+        if self.stalled() {
+            main_window.set_install_state(InstallState::Stalled);
+        }
+    }
+
+    /// Does nothing while the install is running.
+    fn close(&mut self, main_window: &MainWindow) -> bool {
+        let closable = self.closable();
+        if closable {
+            self.phase = None;
+            main_window.set_install_visible(false);
+        }
+        closable
     }
 }
 
@@ -462,9 +572,17 @@ impl ChargerScreen {
         }
     }
 
-    fn poll(&mut self, main_window: &MainWindow, display: &mut KmsDisplay) -> Result<(), String> {
+    fn poll(
+        &mut self,
+        main_window: &MainWindow,
+        display: &mut KmsDisplay,
+        keep_screen_on: bool,
+    ) -> Result<(), String> {
         if !self.active {
             return Ok(());
+        }
+        if keep_screen_on {
+            self.last_activity = Instant::now();
         }
 
         let online = main_window.get_charger_online();
@@ -887,33 +1005,30 @@ impl UiCommands {
         }
     }
 
-    fn poll(&mut self, window: &MainWindow) {
+    /// Returns the latest install status, if there is a new one.
+    fn poll(&mut self, window: &MainWindow) -> Option<install::Status> {
+        let mut status = None;
         if self.disconnected {
-            return;
+            return status;
         }
 
         loop {
             match self.rx.try_recv() {
-                Ok(command) => apply_command(window, command),
-                Err(async_channel::TryRecvError::Empty) => return,
+                // Already handled in run().
+                Ok(Command::ShowMenu) => {}
+                Ok(Command::Install(latest)) => status = Some(latest),
+                Ok(Command::SetBootEntries {
+                    entries,
+                    scan_complete,
+                }) => apply_boot_entries(window, entries, scan_complete),
+                Err(async_channel::TryRecvError::Empty) => return status,
                 Err(async_channel::TryRecvError::Closed) => {
                     self.disconnected = true;
                     tracing::debug!("UI command channel disconnected");
-                    return;
+                    return status;
                 }
             }
         }
-    }
-}
-
-fn apply_command(window: &MainWindow, command: Command) {
-    match command {
-        // Already handled in run().
-        Command::ShowMenu => {}
-        Command::SetBootEntries {
-            entries,
-            scan_complete,
-        } => apply_boot_entries(window, entries, scan_complete),
     }
 }
 
