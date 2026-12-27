@@ -311,8 +311,8 @@ fn run(
                 install.update(&main_window, status);
             }
             install.poll(&main_window);
-            if !install.visible() {
-                charger.poll(&main_window, &mut kms_display)?;
+            if !install.running() {
+                charger.poll(&main_window, &mut kms_display, install.visible())?;
             }
 
             for report in touch.poll(kms_display.width, kms_display.height) {
@@ -447,6 +447,18 @@ impl InstallScreen {
         self.phase.is_some()
     }
 
+    fn running(&self) -> bool {
+        self.visible() && !self.closable()
+    }
+
+    fn closable(&self) -> bool {
+        self.stalled()
+            || matches!(
+                self.phase,
+                Some(install::Phase::Done | install::Phase::Failed(_))
+            )
+    }
+
     fn stalled(&self) -> bool {
         matches!(
             self.phase,
@@ -481,11 +493,7 @@ impl InstallScreen {
 
     /// Does nothing while the install is running.
     fn close(&mut self, main_window: &MainWindow) -> bool {
-        let closable = self.stalled()
-            || matches!(
-                self.phase,
-                Some(install::Phase::Done | install::Phase::Failed(_))
-            );
+        let closable = self.closable();
         if closable {
             self.phase = None;
             main_window.set_install_visible(false);
@@ -564,9 +572,17 @@ impl ChargerScreen {
         }
     }
 
-    fn poll(&mut self, main_window: &MainWindow, display: &mut KmsDisplay) -> Result<(), String> {
+    fn poll(
+        &mut self,
+        main_window: &MainWindow,
+        display: &mut KmsDisplay,
+        keep_screen_on: bool,
+    ) -> Result<(), String> {
         if !self.active {
             return Ok(());
+        }
+        if keep_screen_on {
+            self.last_activity = Instant::now();
         }
 
         let online = main_window.get_charger_online();
