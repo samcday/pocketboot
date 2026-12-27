@@ -62,6 +62,7 @@ fn flash(context: &mut CommandContext<'_>, requested: &str) -> io::Result<Comman
             partition.dev_path.display()
         ))?;
         let piece = sparse_piece(&mut source)?;
+        context.install.writing(requested, piece, piece.start);
         let stats = flash_sparse(
             &mut source,
             &partition.dev_path,
@@ -96,6 +97,7 @@ fn flash(context: &mut CommandContext<'_>, requested: &str) -> io::Result<Comman
         end: size,
         total: size,
     };
+    context.install.writing(requested, piece, piece.start);
     let written = flash_raw(&mut source, &partition.dev_path, size, &mut |position| {
         context.install.writing(requested, piece, position)
     })?;
