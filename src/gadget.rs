@@ -8,7 +8,7 @@ use std::{
 };
 
 use gadgetry_most_foul::{
-    Class, Config, Gadget as RawGadget, Id, RegGadget, Strings, Udc, default_udc,
+    Class, Config, Gadget as RawGadget, Id, OsDescriptor, RegGadget, Strings, Udc, default_udc,
     function::{
         Handle,
         serial::{Serial, SerialClass},
@@ -18,6 +18,7 @@ use gadgetry_most_foul::{
 use crate::{
     adb,
     fastboot::{self, PostResponseAction},
+    install,
 };
 
 const CONFIGFS: &str = "/sys/kernel/config";
@@ -78,6 +79,7 @@ pub(crate) enum Mode {
     Console,
     Fastboot {
         commands: fastboot::CommandMap,
+        install: install::Tracker,
         acm: bool,
     },
 }
@@ -191,7 +193,11 @@ impl Gadget {
 
         match mode {
             Mode::Console => self.setup_console_gadget(),
-            Mode::Fastboot { commands, acm } => self.setup_fastboot_gadget(commands, acm),
+            Mode::Fastboot {
+                commands,
+                install,
+                acm,
+            } => self.setup_fastboot_gadget(commands, install, acm),
         }
     }
 
@@ -202,8 +208,13 @@ impl Gadget {
         Ok(None)
     }
 
-    fn setup_fastboot_gadget(&self, commands: fastboot::CommandMap, acm: bool) -> ThreadResult {
-        let fastboot_function = fastboot::UsbFunction::new(commands);
+    fn setup_fastboot_gadget(
+        &self,
+        commands: fastboot::CommandMap,
+        install: install::Tracker,
+        acm: bool,
+    ) -> ThreadResult {
+        let fastboot_function = fastboot::UsbFunction::new(commands, install);
         let adb_function = adb::UsbFunction::new();
         let config = if acm {
             let serial = AcmFunction::new();
@@ -249,7 +260,8 @@ impl Gadget {
             Id::new(VENDOR_ID, PRODUCT_ID),
             Strings::new("pocketboot", "pocketboot", &self.serialno),
         )
-        .with_config(config);
+        .with_config(config)
+        .with_os_descriptor(OsDescriptor::microsoft());
 
         let reg = gadget.register()?;
         tracing::info!(path = %reg.path().display(), "USB gadget registered");

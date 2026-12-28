@@ -15,6 +15,7 @@ mod cmdline;
 mod fastboot;
 mod gadget;
 mod getty;
+mod install;
 mod kexec;
 mod keys;
 mod kmsg;
@@ -146,6 +147,7 @@ async fn run() -> Result<()> {
                 cmdline.clone(),
                 ui.as_ref().map(ui::Handle::screenshots),
             ),
+            install: install_tracker(ui.as_ref()),
             acm,
         })
         .map_err(|err| format!("spawn fastboot gadget thread: {err}"))?;
@@ -564,6 +566,15 @@ fn boot_entry_badge(entry: &bootflow::BootEntry) -> String {
     } else {
         role.to_string()
     }
+}
+
+fn install_tracker(ui: Option<&ui::Handle>) -> install::Tracker {
+    let show = ui.map(ui::Handle::install_reporter);
+    install::Tracker::new(move |status| {
+        if let Some(show) = &show {
+            show(status);
+        }
+    })
 }
 
 fn fastboot_commands(

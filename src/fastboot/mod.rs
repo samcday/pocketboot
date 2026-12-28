@@ -14,13 +14,18 @@ use gadgetry_most_foul::{
     Class,
     function::{
         Handle,
-        custom::{Custom, Endpoint, EndpointDirection, EndpointIn, EndpointOut, Event, Interface},
+        custom::{
+            Custom, Endpoint, EndpointDirection, EndpointIn, EndpointOut, Event, Interface,
+            OsExtCompat, OsExtProp,
+        },
     },
 };
 
-use crate::kexec;
+use crate::{install, kexec};
 
 pub(crate) mod commands;
+
+use commands::flash::sparse_start;
 
 const COMMAND_MAX: usize = 64;
 const DOWNLOAD_PREFIX: &str = "download:";
@@ -34,6 +39,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const FASTBOOT_SUBCLASS: u8 = 0x42;
 const FASTBOOT_PROTOCOL: u8 = 0x03;
+/// Android's interface GUID, which fastboot.exe looks for.
+const ANDROID_INTERFACE_GUID: &str = "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}";
 
 pub(crate) type PostResponseAction = Box<dyn FnOnce() -> io::Result<()> + Send + 'static>;
 pub(crate) trait CommandHandler: Send + Sync {
@@ -121,10 +128,11 @@ pub(crate) struct UsbFunction {
     rx: EndpointOut,
     tx: EndpointIn,
     commands: CommandMap,
+    install: install::Tracker,
 }
 
 impl UsbFunction {
-    pub(crate) fn new(commands: CommandMap) -> Self {
+    pub(crate) fn new(commands: CommandMap, install: install::Tracker) -> Self {
         let (rx, rx_dir) = EndpointDirection::host_to_device();
         let (tx, tx_dir) = EndpointDirection::device_to_host();
         let (custom, handle) = Custom::builder()
@@ -134,7 +142,12 @@ impl UsbFunction {
                     "fastboot",
                 )
                 .with_endpoint(Endpoint::bulk(rx_dir))
-                .with_endpoint(Endpoint::bulk(tx_dir)),
+                .with_endpoint(Endpoint::bulk(tx_dir))
+                .with_os_ext_compat(OsExtCompat::winusb())
+                .with_os_ext_prop(OsExtProp::new(
+                    "DeviceInterfaceGUID",
+                    ANDROID_INTERFACE_GUID,
+                )),
             )
             .build();
 
@@ -144,6 +157,7 @@ impl UsbFunction {
             rx,
             tx,
             commands,
+            install,
         }
     }
 
@@ -153,7 +167,7 @@ impl UsbFunction {
 
     pub(crate) fn start(self) -> io::Result<(FastbootServer, EventLoop)> {
         let event_loop = EventLoop::spawn(self.custom)?;
-        let server = FastbootServer::new(self.rx, self.tx, self.commands);
+        let server = FastbootServer::new(self.rx, self.tx, self.commands, self.install);
         Ok((server, event_loop))
     }
 }
@@ -205,15 +219,22 @@ pub(crate) struct FastbootServer {
     tx: EndpointIn,
     commands: CommandMap,
     staged: Option<StagedData>,
+    install: install::Tracker,
 }
 
 impl FastbootServer {
-    pub(crate) fn new(rx: EndpointOut, tx: EndpointIn, commands: CommandMap) -> Self {
+    pub(crate) fn new(
+        rx: EndpointOut,
+        tx: EndpointIn,
+        commands: CommandMap,
+        install: install::Tracker,
+    ) -> Self {
         Self {
             rx,
             tx,
             commands,
             staged: None,
+            install,
         }
     }
 
@@ -236,6 +257,7 @@ impl FastbootServer {
                     return Ok(action);
                 }
                 Err(err) if is_usb_disconnect(&err) => {
+                    self.install.disconnected();
                     if disconnected {
                         tracing::debug!(errno = err.raw_os_error(), error = ?err, "fastboot host still disconnected");
                     } else {
@@ -285,6 +307,7 @@ impl FastbootServer {
                             return Err(err);
                         }
                         tracing::warn!(command, error = ?err, "fastboot download failed");
+                        self.install.interrupted(&err);
                         FastbootResponder::new(&mut self.tx).fail(format!("{err}"))?;
                     }
                 }
@@ -295,7 +318,7 @@ impl FastbootServer {
         }
 
         let handler = find_command_handler(&self.commands, command);
-        let mut context = CommandContext::new(&mut self.tx, &mut self.staged);
+        let mut context = CommandContext::new(&mut self.tx, &mut self.staged, &mut self.install);
         match handler {
             Some(handler) => match handler.handle(&mut context, command) {
                 Ok(result) => return finish_command_result(command, result),
@@ -348,7 +371,9 @@ impl FastbootServer {
         let mut buffer = transfer_buffer(buffer_len)?;
 
         FastbootResponder::new(&mut self.tx).data(size)?;
+        self.install.download_started();
 
+        let mut image = None;
         let mut remaining = size_u64;
         while remaining > 0 {
             let chunk_len = usize::try_from(remaining.min(buffer.len() as u64)).map_err(|_| {
@@ -360,7 +385,13 @@ impl FastbootServer {
             let chunk = &mut buffer[..chunk_len];
             self.rx.read_exact_timeout(chunk, TRANSFER_TIMEOUT)?;
             file.write_all(chunk)?;
+            if remaining == size_u64 {
+                image = sparse_start(chunk);
+            }
             remaining -= chunk_len as u64;
+            if let Some((start, total)) = image {
+                self.install.receiving(start, total, size_u64 - remaining);
+            }
         }
 
         file.seek(SeekFrom::Start(0))?;
@@ -470,13 +501,19 @@ impl StagedData {
 pub(crate) struct CommandContext<'a> {
     responder: FastbootResponder<'a>,
     staged: &'a mut Option<StagedData>,
+    pub(crate) install: &'a mut install::Tracker,
 }
 
 impl<'a> CommandContext<'a> {
-    fn new(tx: &'a mut EndpointIn, staged: &'a mut Option<StagedData>) -> Self {
+    fn new(
+        tx: &'a mut EndpointIn,
+        staged: &'a mut Option<StagedData>,
+        install: &'a mut install::Tracker,
+    ) -> Self {
         Self {
             responder: FastbootResponder::new(tx),
             staged,
+            install,
         }
     }
 

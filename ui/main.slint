@@ -2,6 +2,7 @@ import "fonts/FreeSans.ttf";
 
 export enum BatteryStatus { Unknown, Charging, Discharging, NotCharging, Full }
 export enum PowerAction { Shutdown, Reboot }
+export enum InstallState { Receiving, Writing, Stalled, Done, Failed }
 
 export struct BootMenuEntry {
     title: string,
@@ -31,6 +32,11 @@ export component MainWindow inherits Window {
     in-out property <int> damage-test-pattern: 0;
     in-out property <bool> charger-mode: false;
     in-out property <bool> charger-online: true;
+    in-out property <bool> install-visible: false;
+    in-out property <InstallState> install-state: InstallState.Receiving;
+    in-out property <string> install-target;
+    in-out property <string> install-error;
+    in-out property <int> install-permille: 0;
     property <duration> hold-start-tick: 0ms;
     out property <float> hold-progress: root.hold-action == 0
         ? 0
@@ -43,6 +49,12 @@ export component MainWindow inherits Window {
         root.power-menu-open = true;
         root.power-menu-selection = 0;
         root.hold-action = 0;
+    }
+
+    public function show-install() {
+        root.power-menu-open = false;
+        root.hold-action = 0;
+        root.install-visible = true;
     }
 
     function hide-power-menu() {
@@ -723,7 +735,7 @@ export component MainWindow inherits Window {
 
     Text {
         visible: false;
-        text: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%+-:/.()_ Welcome to serial Boot Menu Booting selected entry Loading kernel and preparing kexec Tap a bootable entry to start it use volume power Scanning local boot media No directly bootable entries found Power Cancel Shutdown Reboot Press and hold action seconds Keep holding navigate";
+        text: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%+-:/.()_,;>'\" Welcome to serial Boot Menu Booting selected entry Loading kernel and preparing kexec Tap a bootable entry to start it use volume power Scanning local boot media No directly bootable entries found Power Cancel Shutdown Reboot Press and hold action seconds Keep holding navigate";
     }
 
     charger := Rectangle {
@@ -797,6 +809,92 @@ export component MainWindow inherits Window {
             y: parent.height - 110px;
             text: "Hold power to boot";
             color: #64748b;
+            font-size: 30px;
+            horizontal-alignment: center;
+        }
+    }
+
+    install := Rectangle {
+        visible: root.install-visible;
+        width: parent.width;
+        height: parent.height;
+        background: #080b12;
+
+        property <bool> running: root.install-state == InstallState.Receiving || root.install-state == InstallState.Writing;
+        property <color> accent: root.install-state == InstallState.Failed ? #f97373
+            : root.install-state == InstallState.Done ? #22c55e
+            : #38bdf8;
+
+        Text {
+            width: parent.width - 64px;
+            x: 32px;
+            y: parent.height / 2 - 330px;
+            text: root.install-state == InstallState.Failed ? "Install failed"
+                : root.install-state == InstallState.Done ? "Installed"
+                : "Installing";
+            color: #f8fafc;
+            font-size: 42px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            width: parent.width - 64px;
+            x: 32px;
+            y: parent.height / 2 - 260px;
+            text: root.install-target;
+            color: #94a3b8;
+            font-size: 30px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            width: parent.width;
+            y: parent.height / 2 - 170px;
+            text: Math.floor(root.install-permille / 10) + "%";
+            color: #f8fafc;
+            font-size: 96px;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            width: parent.width - 128px;
+            height: 24px;
+            x: 64px;
+            y: parent.height / 2 - 12px;
+            background: #1f2937;
+            border-radius: 12px;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.install-permille / 1000;
+                height: parent.height;
+                background: install.accent;
+            }
+        }
+
+        Text {
+            width: parent.width - 128px;
+            x: 64px;
+            y: parent.height / 2 + 50px;
+            text: root.install-state == InstallState.Failed ? root.install-error
+                : root.install-state == InstallState.Done ? "You can restart the phone"
+                : root.install-state == InstallState.Writing ? "Writing to the phone"
+                : root.install-state == InstallState.Stalled ? "Check on the computer if the install is finished"
+                : "Receiving data from the computer";
+            color: #cbd5e1;
+            font-size: 30px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Text {
+            width: parent.width - 64px;
+            x: 32px;
+            y: parent.height - 160px;
+            text: install.running ? "Do not unplug the phone" : "Press power or tap to close";
+            color: install.running ? #f8fafc : #64748b;
             font-size: 30px;
             horizontal-alignment: center;
         }
