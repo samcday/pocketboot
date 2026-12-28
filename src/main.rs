@@ -12,6 +12,7 @@ mod battery;
 mod boot_state;
 mod bootflow;
 mod cmdline;
+mod config;
 mod fastboot;
 mod gadget;
 mod getty;
@@ -130,6 +131,9 @@ async fn run() -> Result<()> {
             None
         }
     };
+    // Holding volume-down keeps the phone from booting, whatever the settings say.
+    let menu_key = (charger_mode && !cmdline.is_set(MENU_CMDLINE_PARAM)).then(ui::MenuKey::watch);
+    let settings = config::Settings::default();
     let mut scanned = None;
     if autoboot_wanted {
         scanned = Some(autoboot(&event_rx).await);
@@ -145,6 +149,7 @@ async fn run() -> Result<()> {
                 gadget.clone(),
                 serialno,
                 cmdline.clone(),
+                settings.clone(),
                 ui.as_ref().map(ui::Handle::screenshots),
             ),
             install: install_tracker(ui.as_ref()),
@@ -167,7 +172,7 @@ async fn run() -> Result<()> {
     spawn_fastboot_joiner(fastboot_thread, event_tx.clone());
     drop(event_tx);
 
-    run_boot_coordinator(ui.as_ref(), event_rx, scanned).await?;
+    run_boot_coordinator(ui.as_ref(), event_rx, scanned, settings, menu_key).await?;
     Ok(())
 }
 
@@ -278,6 +283,8 @@ async fn run_boot_coordinator(
     ui: Option<&ui::Handle>,
     events: async_channel::Receiver<CoordinatorEvent>,
     mut pending: Option<CoordinatorEvent>,
+    settings: config::Settings,
+    mut charger_menu_key: Option<ui::MenuKey>,
 ) -> Result<()> {
     let mut boot_entries: Vec<bootflow::BootEntry> = Vec::new();
     let mut bootable_entry_indices: Vec<usize> = Vec::new();
@@ -351,6 +358,9 @@ async fn run_boot_coordinator(
             }
             CoordinatorEvent::DiscoveryComplete(entries) => {
                 discovery_complete = true;
+                if let Some(entry) = entries.iter().find(|entry| entry.is_directly_bootable()) {
+                    settings.attach(entry.mount.clone());
+                }
                 apply_boot_entries_update(
                     ui,
                     &mut boot_entries,
@@ -365,6 +375,13 @@ async fn run_boot_coordinator(
                 if ui_requested_default {
                     ui_requested_default = false;
                     boot_default_or_stay(&boot_entries);
+                }
+                if let Some(ui) = ui
+                    && let Some(mut menu_key) = charger_menu_key.take()
+                    && !menu_key.pressed()
+                    && boot_on_charger(&settings)
+                {
+                    ui.boot_when_charged();
                 }
                 tracing::info!("boot discovery complete; holding for fastboot or UI selection");
             }
@@ -468,6 +485,13 @@ fn boot_default_entry(boot_entries: &[bootflow::BootEntry]) -> Result<()> {
         tracing::warn!("boot entries were discovered, but none are directly bootable yet");
     }
     Ok(())
+}
+
+fn boot_on_charger(settings: &config::Settings) -> bool {
+    settings.boot_on_charger().unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "failed to read the settings");
+        false
+    })
 }
 
 /// Like `boot_default_entry`, but only logs errors. We are init, so exiting
@@ -581,6 +605,7 @@ fn fastboot_commands(
     gadget: gadget::Gadget,
     serialno: String,
     cmdline: cmdline::KernelCommandLine,
+    settings: config::Settings,
     screenshots: Option<screenshot::Requester>,
 ) -> fastboot::CommandMap {
     let slots = ab_slots::Slots::new(cmdline);
@@ -589,6 +614,7 @@ fn fastboot_commands(
     commands.extend(fastboot::commands::flash_commands());
     commands.extend(fastboot::commands::slot_commands(slots));
     commands.extend(fastboot::commands::diagnostic_commands());
+    commands.extend(fastboot::commands::config_commands(settings));
     commands.extend(fastboot::commands::screenshot_commands(screenshots));
     commands.extend(fastboot::commands::ums_commands(gadget));
     commands.extend(fastboot::commands::reboot_commands());

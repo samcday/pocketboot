@@ -4,7 +4,7 @@ use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
     future::Future,
-    io::{self, Seek, SeekFrom},
+    io::{self, Seek, SeekFrom, Write},
     mem,
     os::{fd::AsRawFd, unix::fs::FileExt},
     path::{Component, Path, PathBuf},
@@ -82,6 +82,7 @@ pub(crate) struct BootEntry {
     pub(crate) disk: String,
     pub(crate) partition: String,
     pub(crate) preferred: bool,
+    pub(crate) mount: MountedPartition,
     linux: PathBuf,
     initrds: Vec<PathBuf>,
     dtb: Option<PathBuf>,
@@ -258,13 +259,80 @@ struct BootPartitionCandidate {
     role: BootPartitionRole,
     dev_path: PathBuf,
     removable: bool,
+    loop_backing: Option<LoopBacking>,
     _loop_device: Option<File>,
 }
 
+/// A mounted boot partition. It is read-only, except inside `replace_file`.
 #[derive(Clone, Debug)]
-struct MountedPartition {
+pub(crate) struct MountedPartition {
     root: PathBuf,
     fstype: &'static str,
+    dev_path: PathBuf,
+    loop_backing: Option<LoopBacking>,
+}
+
+/// Where a partition nested in another one is.
+#[derive(Clone, Debug)]
+struct LoopBacking {
+    path: PathBuf,
+    offset: u64,
+    size: u64,
+}
+
+impl MountedPartition {
+    pub(crate) fn read_file(&self, name: &str) -> io::Result<Option<String>> {
+        match fs::read_to_string(self.root.join(name)) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The partition is unmounted for a moment, so its boot entries can't be
+    /// loaded meanwhile.
+    pub(crate) fn replace_file(&self, name: &str, contents: &str) -> io::Result<()> {
+        unmount(&self.root)?;
+        let written = self.write_unmounted(name, contents);
+        let remounted = self.mount(false).map(drop);
+        written.and(remounted)
+    }
+
+    fn write_unmounted(&self, name: &str, contents: &str) -> io::Result<()> {
+        let _loop_device = self.mount(true)?;
+        let written = replace_file_in(&self.root, name, contents);
+        let unmounted = unmount(&self.root);
+        written.and(unmounted)?;
+        // kexec doesn't flush disks, and a loop device leaves data in the cache
+        // of the partition behind it.
+        let device = self
+            .loop_backing
+            .as_ref()
+            .map_or(&self.dev_path, |backing| &backing.path);
+        File::open(device)?.sync_all()
+    }
+
+    /// A loop device goes away once it is unmounted and its file is closed.
+    fn mount(&self, writable: bool) -> io::Result<Option<File>> {
+        let Some(backing) = &self.loop_backing else {
+            mount_fs(&self.dev_path, &self.root, self.fstype, writable)?;
+            return Ok(None);
+        };
+        let mapping = create_loop_mapping(backing, writable)?;
+        mount_fs(&mapping.path, &self.root, self.fstype, writable)?;
+        Ok(Some(mapping.file))
+    }
+}
+
+/// Renames a finished copy, so losing power leaves the old or the new file.
+fn replace_file_in(root: &Path, name: &str, contents: &str) -> io::Result<()> {
+    let temporary = root.join(format!("{name}.new"));
+    let mut file = File::create(&temporary)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, root.join(name))?;
+    File::open(root)?.sync_all()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -527,6 +595,7 @@ fn gpt_boot_partitions(disk: &DiskCandidate) -> io::Result<Vec<BootPartitionCand
             partno: entry.partno,
             role,
             removable: disk.removable,
+            loop_backing: None,
             _loop_device: None,
         });
     }
@@ -564,6 +633,7 @@ fn mbr_boot_partitions(disk: &DiskCandidate) -> io::Result<Vec<BootPartitionCand
             partno: entry.partno,
             role: BootPartitionRole::Xbootldr,
             removable: disk.removable,
+            loop_backing: None,
             _loop_device: None,
         });
     }
@@ -719,7 +789,12 @@ fn nested_partitions_for_outer(
         let size = u64::from(entry.sectors)
             .checked_mul(DEFAULT_LOGICAL_BLOCK_SIZE)
             .ok_or_else(|| invalid_data("nested partition byte size overflows"))?;
-        let mapping = create_loop_mapping(&outer.dev_path, offset, size).map_err(|err| {
+        let backing = LoopBacking {
+            path: outer.dev_path.clone(),
+            offset,
+            size,
+        };
+        let mapping = create_loop_mapping(&backing, false).map_err(|err| {
             io::Error::new(
                 err.kind(),
                 format!(
@@ -745,6 +820,7 @@ fn nested_partitions_for_outer(
             role: BootPartitionRole::Nested,
             dev_path: mapping.path,
             removable: outer.removable,
+            loop_backing: Some(backing),
             _loop_device: Some(mapping.file),
         });
     }
@@ -817,32 +893,37 @@ struct LoopConfig {
     __reserved: [u64; 8],
 }
 
-fn create_loop_mapping(
-    backing_path: &Path,
-    offset: u64,
-    sizelimit: u64,
-) -> io::Result<LoopMapping> {
+fn create_loop_mapping(backing: &LoopBacking, writable: bool) -> io::Result<LoopMapping> {
+    let backing_path = &backing.path;
     let control = File::open(DEV_LOOP_CONTROL)
         .map_err(|err| io::Error::new(err.kind(), format!("open {DEV_LOOP_CONTROL}: {err}")))?;
     let number = ioctl_loop_ctl_get_free(&control)?;
     let loop_path = PathBuf::from(format!("{DEV}/loop{number}"));
     let loop_file = OpenOptions::new()
         .read(true)
+        .write(writable)
         .open(&loop_path)
         .map_err(|err| {
             io::Error::new(err.kind(), format!("open {}: {err}", loop_path.display()))
         })?;
-    let backing_file = File::open(backing_path).map_err(|err| {
-        io::Error::new(
-            err.kind(),
-            format!("open loop backing {}: {err}", backing_path.display()),
-        )
-    })?;
+    let backing_file = OpenOptions::new()
+        .read(true)
+        .write(writable)
+        .open(backing_path)
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("open loop backing {}: {err}", backing_path.display()),
+            )
+        })?;
 
     let mut info = unsafe { mem::zeroed::<LoopInfo64>() };
-    info.lo_offset = offset;
-    info.lo_sizelimit = sizelimit;
-    info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
+    info.lo_offset = backing.offset;
+    info.lo_sizelimit = backing.size;
+    info.lo_flags = LO_FLAGS_AUTOCLEAR;
+    if !writable {
+        info.lo_flags |= LO_FLAGS_READ_ONLY;
+    }
     set_loop_file_name(&mut info, backing_path);
     let config = LoopConfig {
         fd: u32::try_from(backing_file.as_raw_fd())
@@ -852,6 +933,14 @@ fn create_loop_mapping(
         __reserved: [0; 8],
     };
     ioctl_loop_configure(&loop_file, &config)?;
+    let loop_file = if writable {
+        // A writable handle would prevent the filesystem from claiming the device.
+        let reader = File::open(&loop_path)?;
+        drop(loop_file);
+        reader
+    } else {
+        loop_file
+    };
 
     Ok(LoopMapping {
         path: loop_path,
@@ -1034,8 +1123,15 @@ fn mount_partition(candidate: &BootPartitionCandidate) -> io::Result<MountedPart
 
     let mut last_error = None;
     for &fstype in fstypes {
-        match mount_fs(&candidate.dev_path, &root, fstype) {
-            Ok(()) => return Ok(MountedPartition { root, fstype }),
+        match mount_fs(&candidate.dev_path, &root, fstype, false) {
+            Ok(()) => {
+                return Ok(MountedPartition {
+                    root,
+                    fstype,
+                    dev_path: candidate.dev_path.clone(),
+                    loop_backing: candidate.loop_backing.clone(),
+                });
+            }
             Err(err) => {
                 tracing::debug!(
                     disk = %candidate.disk,
@@ -1055,13 +1151,17 @@ fn mount_partition(candidate: &BootPartitionCandidate) -> io::Result<MountedPart
     Err(last_error.unwrap_or_else(|| invalid_data("no filesystem types configured")))
 }
 
-fn mount_fs(source: &Path, target: &Path, fstype: &'static str) -> io::Result<()> {
+fn mount_fs(source: &Path, target: &Path, fstype: &'static str, writable: bool) -> io::Result<()> {
     let source = cstring_path(source)?;
     let target = cstring_path(target)?;
     let mount_data = mount_data_for_fstype(fstype)
+        .filter(|_| !writable)
         .map(|data| CString::new(data).expect("static mount data has no NUL"));
     let fstype = CString::new(fstype).expect("static fstype has no NUL");
-    let flags = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    let mut flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    if !writable {
+        flags |= libc::MS_RDONLY;
+    }
     let rc = unsafe {
         libc::mount(
             source.as_ptr(),
@@ -1077,6 +1177,14 @@ fn mount_fs(source: &Path, target: &Path, fstype: &'static str) -> io::Result<()
         return Ok(());
     }
 
+    Err(io::Error::last_os_error())
+}
+
+fn unmount(target: &Path) -> io::Result<()> {
+    let target = cstring_path(target)?;
+    if unsafe { libc::umount(target.as_ptr()) } == 0 {
+        return Ok(());
+    }
     Err(io::Error::last_os_error())
 }
 
@@ -1121,7 +1229,7 @@ fn scan_bls_entries(
             continue;
         }
 
-        match parse_bls_file(partition, &mount.root, &path, context) {
+        match parse_bls_file(partition, mount, &path, context) {
             Ok(Some(boot_entry)) => boot_entries.push(boot_entry),
             Ok(None) => {}
             Err(err) => {
@@ -1144,7 +1252,7 @@ fn scan_extlinux_entries(
             continue;
         }
 
-        match parse_extlinux_file(partition, &mount.root, &path) {
+        match parse_extlinux_file(partition, mount, &path) {
             Ok(entries) => boot_entries.extend(entries),
             Err(err) => {
                 tracing::warn!(path = %path.display(), error = ?err, "failed to parse extlinux config")
@@ -1156,7 +1264,7 @@ fn scan_extlinux_entries(
 
 fn parse_extlinux_file(
     partition: &BootPartitionCandidate,
-    root: &Path,
+    mount: &MountedPartition,
     source: &Path,
 ) -> io::Result<Vec<BootEntry>> {
     let text = fs::read_to_string(source).map_err(|err| {
@@ -1168,7 +1276,7 @@ fn parse_extlinux_file(
     let config = ExtlinuxConfig::parse(&text);
     let mut entries = Vec::new();
     for entry in config.entries {
-        match extlinux_boot_entry(partition, root, source, &config.default, entry) {
+        match extlinux_boot_entry(partition, mount, source, &config.default, entry) {
             Ok(Some(entry)) => entries.push(entry),
             Ok(None) => {}
             Err(err) => {
@@ -1181,11 +1289,12 @@ fn parse_extlinux_file(
 
 fn extlinux_boot_entry(
     partition: &BootPartitionCandidate,
-    root: &Path,
+    mount: &MountedPartition,
     source: &Path,
     default: &Option<String>,
     entry: ExtlinuxEntry,
 ) -> io::Result<Option<BootEntry>> {
+    let root = mount.root.as_path();
     let Some(kernel) = entry.kernel.as_deref().filter(|value| !value.is_empty()) else {
         tracing::debug!(path = %source.display(), label = %entry.label, "skipping extlinux entry without kernel payload");
         return Ok(None);
@@ -1229,6 +1338,7 @@ fn extlinux_boot_entry(
         disk: partition.disk.clone(),
         partition: partition.partition.clone(),
         preferred: is_default,
+        mount: mount.clone(),
         linux,
         initrds,
         dtb,
@@ -1341,10 +1451,11 @@ fn split_initrd_values(value: &str) -> impl Iterator<Item = String> + '_ {
 
 fn parse_bls_file(
     partition: &BootPartitionCandidate,
-    root: &Path,
+    mount: &MountedPartition,
     source: &Path,
     context: &BlsContext,
 ) -> io::Result<Option<BootEntry>> {
+    let root = mount.root.as_path();
     let text = fs::read_to_string(source).map_err(|err| {
         io::Error::new(
             err.kind(),
@@ -1416,6 +1527,7 @@ fn parse_bls_file(
         disk: partition.disk.clone(),
         partition: partition.partition.clone(),
         preferred,
+        mount: mount.clone(),
         linux,
         initrds,
         dtb,
@@ -2473,6 +2585,12 @@ mod tests {
             disk: "sda".to_string(),
             partition: "sda28p1".to_string(),
             preferred: false,
+            mount: MountedPartition {
+                root: PathBuf::from("/boot"),
+                fstype: "ext4",
+                dev_path: PathBuf::from("/dev/loop0"),
+                loop_backing: None,
+            },
             linux: PathBuf::from("/boot/vmlinuz"),
             initrds: Vec::new(),
             dtb: None,

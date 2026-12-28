@@ -2,6 +2,7 @@ use crate::fastboot::{Command, CommandMap};
 
 mod boot;
 mod cat;
+mod config;
 mod dmesg;
 pub(super) mod flash;
 mod getvar;
@@ -27,6 +28,10 @@ pub(crate) fn diagnostic_commands() -> CommandMap {
         Command::prefix("oem shell:", shell::handle),
         Command::exact("oem shell-staged", shell::handle_staged),
     ]
+}
+
+pub(crate) fn config_commands(settings: crate::config::Settings) -> CommandMap {
+    config::commands(settings)
 }
 
 pub(crate) fn screenshot_commands(requester: Option<crate::screenshot::Requester>) -> CommandMap {
