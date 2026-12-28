@@ -27,6 +27,7 @@ mod power;
 mod qemu;
 mod reaper;
 mod runtime;
+mod screenshot;
 mod settle;
 mod ui;
 mod zboot;
@@ -140,7 +141,12 @@ async fn run() -> Result<()> {
     let acm = cmdline.is_set(ACM_CMDLINE_PARAM);
     let fastboot_thread = gadget
         .spawn(gadget::Mode::Fastboot {
-            commands: fastboot_commands(gadget.clone(), serialno, cmdline.clone()),
+            commands: fastboot_commands(
+                gadget.clone(),
+                serialno,
+                cmdline.clone(),
+                ui.as_ref().map(ui::Handle::screenshots),
+            ),
             install: install_tracker(ui.as_ref()),
             acm,
         })
@@ -575,6 +581,7 @@ fn fastboot_commands(
     gadget: gadget::Gadget,
     serialno: String,
     cmdline: cmdline::KernelCommandLine,
+    screenshots: Option<screenshot::Requester>,
 ) -> fastboot::CommandMap {
     let slots = ab_slots::Slots::new(cmdline);
     let mut commands = fastboot::commands::boot_commands();
@@ -582,6 +589,7 @@ fn fastboot_commands(
     commands.extend(fastboot::commands::flash_commands());
     commands.extend(fastboot::commands::slot_commands(slots));
     commands.extend(fastboot::commands::diagnostic_commands());
+    commands.extend(fastboot::commands::screenshot_commands(screenshots));
     commands.extend(fastboot::commands::ums_commands(gadget));
     commands.extend(fastboot::commands::reboot_commands());
     commands

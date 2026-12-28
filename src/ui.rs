@@ -36,6 +36,7 @@ use crate::{
     battery, install,
     keys::{Button, KEY_BITS_BYTES},
     power,
+    screenshot::{self, Screenshot},
 };
 
 slint::include_modules!();
@@ -124,6 +125,10 @@ impl Handle {
         }
     }
 
+    pub(crate) fn screenshots(&self) -> screenshot::Requester {
+        screenshot::Requester::new(self.commands.clone())
+    }
+
     pub(crate) fn install_reporter(&self) -> impl Fn(install::Status) + Send + use<> {
         let commands = self.commands.clone();
         move |status| {
@@ -138,8 +143,9 @@ impl Handle {
     }
 }
 
-enum Command {
+pub(crate) enum Command {
     ShowMenu,
+    Screenshot(screenshot::Reply),
     Install(install::Status),
     SetBootEntries {
         entries: Vec<BootMenuEntryInfo>,
@@ -301,7 +307,7 @@ fn run(
             if let Some(battery) = &mut battery {
                 battery.poll(&main_window);
             }
-            if let Some(status) = commands.poll(&main_window) {
+            if let Some(status) = commands.poll(&main_window, &kms_display) {
                 if !install.visible() {
                     charger.wake(&window);
                     if mem::take(&mut pointer_down) {
@@ -1006,7 +1012,7 @@ impl UiCommands {
     }
 
     /// Returns the latest install status, if there is a new one.
-    fn poll(&mut self, window: &MainWindow) -> Option<install::Status> {
+    fn poll(&mut self, window: &MainWindow, display: &KmsDisplay) -> Option<install::Status> {
         let mut status = None;
         if self.disconnected {
             return status;
@@ -1016,6 +1022,10 @@ impl UiCommands {
             match self.rx.try_recv() {
                 // Already handled in run().
                 Ok(Command::ShowMenu) => {}
+                Ok(Command::Screenshot(reply)) => {
+                    // The host may have stopped waiting.
+                    let _ = reply.try_send(display.screenshot());
+                }
                 Ok(Command::Install(latest)) => status = Some(latest),
                 Ok(Command::SetBootEntries {
                     entries,
@@ -1687,6 +1697,29 @@ impl KmsDisplay {
         }
 
         Ok(())
+    }
+
+    /// The last frame drawn, or black if the display is off.
+    fn screenshot(&self) -> Result<Screenshot, String> {
+        let row_len = self.width as usize * bytes_per_pixel(self.format);
+        let pitch = self.back_buffer.buffer.pitch() as usize;
+        let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
+        for row in self
+            .heap_buffer
+            .as_bytes(self.format)?
+            .chunks_exact(pitch)
+            .take(self.height as usize)
+        {
+            push_rgb(&mut rgb, &row[..row_len], self.format)?;
+        }
+        if !self.posted {
+            rgb.fill(0);
+        }
+        Ok(Screenshot {
+            width: self.width,
+            height: self.height,
+            rgb,
+        })
     }
 
     /// Turns the display off. Drawing the next frame turns it back on.
@@ -3081,6 +3114,36 @@ fn pixels_as_bytes<T: DrmPixel>(pixels: &[T]) -> &[u8] {
     // SAFETY: DrmPixel requires a copyable representation with no uninitialized padding, and the
     // returned byte slice has exactly the same lifetime and extent as the input pixel slice.
     unsafe { slice::from_raw_parts(pixels.as_ptr().cast(), byte_len) }
+}
+
+fn push_rgb(rgb: &mut Vec<u8>, row: &[u8], format: DrmFourcc) -> Result<(), String> {
+    match format {
+        DrmFourcc::Xrgb8888 | DrmFourcc::Argb8888 => {
+            for pixel in row.chunks_exact(4) {
+                rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+        }
+        DrmFourcc::Bgra8888 => {
+            for pixel in row.chunks_exact(4) {
+                rgb.extend_from_slice(&pixel[1..]);
+            }
+        }
+        DrmFourcc::Rgb565 => {
+            for pixel in row.chunks_exact(2) {
+                let pixel = u16::from_le_bytes([pixel[0], pixel[1]]);
+                let red = (pixel >> 11) as u8;
+                let green = (pixel >> 5 & 0x3f) as u8;
+                let blue = (pixel & 0x1f) as u8;
+                rgb.extend_from_slice(&[
+                    red << 3 | red >> 2,
+                    green << 2 | green >> 4,
+                    blue << 3 | blue >> 2,
+                ]);
+            }
+        }
+        _ => return Err(format!("unsupported DRM format {format:?}")),
+    }
+    Ok(())
 }
 
 fn copy_pixels_to_drm<T: DrmPixel>(

@@ -16,6 +16,14 @@ button if there is one, while it starts to get the boot menu.
   <img src="docs/screenshots/charging.png" alt="Charging screen" width="240">
 </p>
 
+To take one of your own device:
+
+```sh
+fastboot oem screenshot && fastboot get_staged screenshot.png
+```
+
+The boot menu shows the device's serial number.
+
 ## Supported devices
 
 | Device | Build name |

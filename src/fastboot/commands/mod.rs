@@ -7,6 +7,7 @@ pub(super) mod flash;
 mod getvar;
 mod partitions;
 mod reboot;
+mod screenshot;
 mod shell;
 mod slots;
 mod ums;
@@ -26,6 +27,10 @@ pub(crate) fn diagnostic_commands() -> CommandMap {
         Command::prefix("oem shell:", shell::handle),
         Command::exact("oem shell-staged", shell::handle_staged),
     ]
+}
+
+pub(crate) fn screenshot_commands(requester: Option<crate::screenshot::Requester>) -> CommandMap {
+    vec![screenshot::command(requester)]
 }
 
 pub(crate) fn getvar_commands(serialno: String, slots: crate::ab_slots::Slots) -> CommandMap {
