@@ -53,6 +53,10 @@ const CHARGER_UNPLUG_POWER_OFF_AFTER: Duration = Duration::from_secs(5);
 /// Used if we never saw the charger. We wait longer in case its driver is just
 /// slow to start.
 const CHARGER_ABSENT_POWER_OFF_AFTER: Duration = Duration::from_secs(30);
+/// Below this, the phone could run out of power while booting.
+const CHARGER_BOOT_MIN_PERCENT: i32 = 5;
+/// How long to wait for a battery driver before booting without one.
+const CHARGER_BOOT_BATTERY_WAIT: Duration = Duration::from_secs(10);
 const BLANKED_IDLE_SLEEP: Duration = Duration::from_millis(100);
 const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
 const FRAME_RATE_GAP_RESET: Duration = Duration::from_millis(250);
@@ -125,6 +129,13 @@ impl Handle {
         }
     }
 
+    /// Leaves the charging screen and boots once the battery has enough power.
+    pub(crate) fn boot_when_charged(&self) {
+        if self.commands.try_send(Command::BootWhenCharged).is_err() {
+            tracing::debug!("UI command channel disconnected");
+        }
+    }
+
     pub(crate) fn screenshots(&self) -> screenshot::Requester {
         screenshot::Requester::new(self.commands.clone())
     }
@@ -145,6 +156,7 @@ impl Handle {
 
 pub(crate) enum Command {
     ShowMenu,
+    BootWhenCharged,
     Screenshot(screenshot::Reply),
     Install(install::Status),
     SetBootEntries {
@@ -307,7 +319,7 @@ fn run(
             if let Some(battery) = &mut battery {
                 battery.poll(&main_window);
             }
-            if let Some(status) = commands.poll(&main_window, &kms_display) {
+            if let Some(status) = commands.poll(&main_window, &kms_display, &mut charger) {
                 if !install.visible() {
                     charger.wake(&window);
                     if mem::take(&mut pointer_down) {
@@ -318,7 +330,13 @@ fn run(
             }
             install.poll(&main_window);
             if !install.running() {
-                charger.poll(&main_window, &mut kms_display, install.visible())?;
+                charger.poll(
+                    &main_window,
+                    &window,
+                    &mut kms_display,
+                    &charger_actions,
+                    install.visible(),
+                )?;
             }
 
             for report in touch.poll(kms_display.width, kms_display.height) {
@@ -518,6 +536,7 @@ struct ChargerScreen {
     unplugged_since: Option<Instant>,
     /// If a power press turns the screen back on, don't open the boot menu too.
     swallow_power: bool,
+    boot_wanted_since: Option<Instant>,
 }
 
 impl ChargerScreen {
@@ -532,6 +551,7 @@ impl ChargerScreen {
             charger_seen: false,
             unplugged_since: None,
             swallow_power: false,
+            boot_wanted_since: None,
         }
     }
 
@@ -567,10 +587,7 @@ impl ChargerScreen {
             }
             ButtonEvent::OpenMenu => {
                 self.swallow_power = false;
-                self.leave(main_window);
-                if actions.try_send(Action::BootDefault).is_err() {
-                    tracing::debug!("UI action receiver disconnected");
-                }
+                self.boot(main_window, actions);
             }
             ButtonEvent::PowerReleased | ButtonEvent::Previous | ButtonEvent::Next => {
                 self.wake(window);
@@ -578,13 +595,38 @@ impl ChargerScreen {
         }
     }
 
+    fn ready_to_boot(&self, main_window: &MainWindow) -> bool {
+        self.boot_wanted_since.is_some_and(|since| {
+            if main_window.get_battery_known() {
+                main_window.get_battery_percent() >= CHARGER_BOOT_MIN_PERCENT
+            } else {
+                since.elapsed() >= CHARGER_BOOT_BATTERY_WAIT
+            }
+        })
+    }
+
+    fn boot(&mut self, main_window: &MainWindow, actions: &async_channel::Sender<Action>) {
+        self.leave(main_window);
+        if actions.try_send(Action::BootDefault).is_err() {
+            tracing::debug!("UI action receiver disconnected");
+        }
+    }
+
     fn poll(
         &mut self,
         main_window: &MainWindow,
+        window: &MinimalSoftwareWindow,
         display: &mut KmsDisplay,
+        actions: &async_channel::Sender<Action>,
         keep_screen_on: bool,
     ) -> Result<(), String> {
         if !self.active {
+            return Ok(());
+        }
+        if self.ready_to_boot(main_window) {
+            tracing::info!("booting from the charging screen");
+            self.wake(window);
+            self.boot(main_window, actions);
             return Ok(());
         }
         if keep_screen_on {
@@ -1012,7 +1054,12 @@ impl UiCommands {
     }
 
     /// Returns the latest install status, if there is a new one.
-    fn poll(&mut self, window: &MainWindow, display: &KmsDisplay) -> Option<install::Status> {
+    fn poll(
+        &mut self,
+        window: &MainWindow,
+        display: &KmsDisplay,
+        charger: &mut ChargerScreen,
+    ) -> Option<install::Status> {
         let mut status = None;
         if self.disconnected {
             return status;
@@ -1025,6 +1072,9 @@ impl UiCommands {
                 Ok(Command::Screenshot(reply)) => {
                     // The host may have stopped waiting.
                     let _ = reply.try_send(display.screenshot());
+                }
+                Ok(Command::BootWhenCharged) => {
+                    charger.boot_wanted_since = Some(Instant::now());
                 }
                 Ok(Command::Install(latest)) => status = Some(latest),
                 Ok(Command::SetBootEntries {

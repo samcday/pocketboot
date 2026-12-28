@@ -61,6 +61,23 @@ volume-up to confirm, then:
 heimdall flash --BOOT <image>.img
 ```
 
+## Settings
+
+Pocketboot keeps its settings in `pocketboot.conf` on the boot partition of the
+installed system (`/boot/pocketboot.conf` on postmarketOS). Reinstalling the
+system erases them.
+
+To boot when a charger turns the device on, instead of showing the charging
+screen:
+
+```sh
+fastboot oem boot-on-charger on   # or off
+fastboot oem boot-on-charger      # shows the current value
+```
+
+It waits until the battery has 5%. Hold volume-down while plugging in the charger
+to stay on the charging screen.
+
 ## Quickstart
 
 Prebuilt boot images are attached to each
